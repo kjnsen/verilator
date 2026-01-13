@@ -17,6 +17,8 @@
 #ifndef VERILATOR_V3EMITCFUNC_H_
 #define VERILATOR_V3EMITCFUNC_H_
 
+#include "Resiliator.h"
+
 #include "config_build.h"
 #include "verilatedos.h"
 
@@ -317,9 +319,124 @@ public:
         }
     }
 
+    // Emit the necessary info for each target:
+    // , target1, target1.numbits, {target1.idx1, target1.idx2, ...}, target2, ...
+    // The Targets include indexing and member accesses
+    // Example: target[0].__PVT__a[1] might emit ", target[0].__PVT__a[1], 4, {0,1}"
+    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets, bool omitFirstComma=false) {
+        std::unordered_set<AstNode*> uniqueTargets;
+
+        for (auto& targetPair : targets) {
+            AstNode* target = targetPair.first;
+            Resiliator::SelectorInfo& info = targetPair.second;
+
+            // Filter duplicates
+            bool duplicate = false;
+            for (AstNode* seenBeforeNode : uniqueTargets) {
+                if (target->sameTree(seenBeforeNode)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate)
+                continue;
+            uniqueTargets.insert(target);
+
+            // Emit the target (including selectors)
+            if (!omitFirstComma)
+                puts(", ");
+            omitFirstComma = false;
+            // visit; can't call visit directly as it would always call visit(AstNode*)
+            target->accept(*this);
+
+            // Emit number of bits
+            puts(", ");
+            int width = info.dtypep->widthMin();
+            if (width <= 64)
+                puts(cvtToStr(width));
+            // Handle VlWides
+            else {
+                int rest = width % 32;
+                if (rest == 0) {
+                    puts("32");
+                } else {
+                    int highest_index = width / 32; // Important that rest != 0
+                    AstNode* lastIdxPtr = info.idxPtrs[info.idxPtrs.size()-1];
+
+                    if (AstConst* constp = VN_CAST(lastIdxPtr, Const)) {
+                        constp->toSInt() == highest_index ? puts(cvtToStr(rest)) : puts("32");
+                    } else {
+                        puts("(");
+                        // visit (emit) last index
+                        lastIdxPtr->accept(*this);
+                        puts(") == " + cvtToStr(highest_index) + " ? " + cvtToStr(rest) + " : 32");
+                    }
+                }
+            }
+
+            // Emit std::vector of indices
+            puts(", {");
+            bool first = true;
+            for (AstNode*& idxPtr : info.idxPtrs) {
+                if (!first)
+                    puts(",");
+                first = false;
+                idxPtr->accept(*this);
+            }
+            puts("}");
+        }
+    }
+
+    void wrapInLogWriteMaybe(AstNode* nodep) {
+        // Determine the NBA targets in the expr
+        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep, this);
+        std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
+
+        // If root node is target, it has to be logged as write
+        // LOG_WRITE implements LOG_READS for all targets that are read (indices)
+        if (targets.size() > 0 && targets[0].first == nodep) {
+            puts("LOG_WRITE(");
+            emitTargets(targets, true);
+            puts(")");
+        }
+        // Else log reads for all targets (must be indices)
+        else if (targets.size() > 0) {
+            puts("LOG_READS(");
+            // Output the expr
+            iterateAndNextConstNull(nodep);
+            emitTargets(targets);
+            puts(")");
+        }
+        // Or don't log anything, if no targets
+        else
+            iterateAndNextConstNull(nodep);
+    }
+
+    void wrapInLogReadsMaybe(AstNode* nodep) {
+        // Determine the NBA targets in the expr
+        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep, this);
+        std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
+
+        if (targets.size() > 0) {
+            puts("LOG_READS(");
+
+            // Output the expr and targets
+            iterateAndNextConstNull(nodep);
+            emitTargets(targets);
+
+            puts(")");
+        } else {
+            iterateAndNextConstNull(nodep);
+        }
+    }
+
     // VISITORS
     using EmitCConstInit::visit;
     void visit(AstCFunc* const nodep) override {
+#define PRINT_CALLS 0
+#if PRINT_CALLS
+        puts("visitASTCFUNC ");
+#endif
         if (nodep->emptyBody() && !nodep->isLoose()) return;
         VL_RESTORER(m_useSelfForThis);
         VL_RESTORER(m_cfuncp);
@@ -422,11 +539,17 @@ public:
     }
 
     void visit(AstVar* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTVAR ");
+#endif
         UASSERT_OBJ(m_cfuncp, nodep, "Cannot emit non-local variable");
         emitVarDecl(nodep);
     }
 
     void visit(AstCvtArrayToArray* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCVTARRAYTOARRAY ");
+#endif
         if (nodep->reverse()) {
             puts("VL_REVCLONE_Q(");
         } else {
@@ -443,6 +566,9 @@ public:
     }
 
     void visit(AstCvtArrayToPacked* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCVTARRAYTOPACKED ");
+#endif
         AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
         AstNodeDType* const elemDtp = fromDtp->subDTypep()->skipRefp();
         puts("VL_PACK_");
@@ -454,15 +580,22 @@ public:
     }
 
     void visit(AstCvtUnpackedToQueue* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCVTARRAYTOQUEUE ");
+#endif
         AstNodeDType* const elemDTypep = nodep->fromp()->dtypep()->subDTypep();
         emitOpName(nodep, nodep->emitC(), nodep->fromp(), elemDTypep, nullptr);
     }
 
     void visit(AstNodeAssign* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODEASSIGN ");
+#endif
         bool paren = true;
         bool decind = false;
         bool rhs = true;
         if (AstSel* const selp = VN_CAST(nodep->lhsp(), Sel)) {
+            puts("OPT1");
             UASSERT_OBJ(selp->widthMin() == selp->widthConst(), selp, "Width mismatch");
             if (selp->widthMin() == 1) {
                 putnbs(nodep, "VL_ASSIGNBIT_");
@@ -490,6 +623,7 @@ public:
                 puts(", ");
             }
         } else if (const AstGetcRefN* const selp = VN_CAST(nodep->lhsp(), GetcRefN)) {
+            puts("OPT2");
             iterateAndNextConstNull(selp->lhsp());
             puts(" = ");
             putnbs(selp, "VL_PUTC_N(");
@@ -498,6 +632,7 @@ public:
             iterateAndNextConstNull(selp->rhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->lhsp())) {
+            puts("OPT3");
             putnbs(varp, "VL_ASSIGN_");  // Set a systemC variable
             emitScIQW(varp);
             emitIQW(nodep);
@@ -506,6 +641,7 @@ public:
             iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->rhsp())) {
+            puts("OPT4");
             putnbs(varp, "VL_ASSIGN_");  // Get a systemC variable
             emitIQW(nodep);
             emitScIQW(varp);
@@ -515,6 +651,7 @@ public:
             puts(", ");
         } else if (const AstCvtPackedToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtPackedToArray)) {
+            puts("OPT5");
             putns(castp, "VL_UNPACK_");
             emitRU(nodep);
             emitIQW(nodep->dtypep()->subDTypep());
@@ -532,6 +669,7 @@ public:
             iterateAndNextConstNull(castp->fromp());
         } else if (const AstCvtArrayToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtArrayToArray)) {
+            puts("OPT6");
             if (castp->reverse()) {
                 putns(castp, "VL_REVCOPY_Q(");
             } else {
@@ -556,29 +694,37 @@ public:
                    && !VN_IS(nodep->rhsp(), StructSel)  //
                    && !VN_IS(nodep->rhsp(), ArraySel)  //
                    && !VN_IS(nodep->rhsp(), ExprStmt)) {
+            puts("OPT7");
             // Wide functions assign into the array directly, don't need separate assign statement
             m_wideTempRefp = VN_AS(nodep->lhsp(), VarRef);
             paren = false;
         } else if (nodep->isWide() && !VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
+            puts("OPT8");
             putnbs(nodep, "VL_ASSIGN_W(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
             iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else {
+            //puts("OPT9");
             paren = false;
-            iterateAndNextConstNull(nodep->lhsp());
+            wrapInLogWriteMaybe(nodep->lhsp());
             puts(" ");
             ofp()->blockInc();
             decind = true;
             if (!VN_IS(nodep->rhsp(), Const)) ofp()->putBreak();
             putns(nodep, "= ");
         }
-        if (rhs) iterateAndNextConstNull(nodep->rhsp());
+        if (rhs) {
+            wrapInLogReadsMaybe(nodep->rhsp());
+        }
         if (paren) puts(")");
         if (decind) ofp()->blockDec();
         puts(";\n");
     }
     void visit(AstAssocSel* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTASSOCSEL ");
+#endif
         iterateAndNextConstNull(nodep->fromp());
         putnbs(nodep, ".at(");
         AstAssocArrayDType* const adtypep
@@ -588,6 +734,9 @@ public:
         puts(")");
     }
     void visit(AstWildcardSel* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTWILDCARDSEL ");
+#endif
         iterateAndNextConstNull(nodep->fromp());
         putnbs(nodep, ".at(");
         AstWildcardArrayDType* const adtypep
@@ -597,6 +746,9 @@ public:
         puts(")");
     }
     void visit(AstCCall* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCCALL ");
+#endif
         const AstCFunc* const funcp = nodep->funcp();
         const AstNodeModule* const funcModp = EmitCParentModule::get(funcp);
         putnbs(nodep, "");
@@ -624,6 +776,9 @@ public:
         emitCCallArgs(nodep, nodep->selfPointerProtect(m_useSelfForThis), m_cfuncp->needProcess());
     }
     void visit(AstCMethodCall* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCMETHODCALL ");
+#endif
         const AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(!funcp->isLoose(), nodep, "Loose method called via AstCMethodCall");
         iterateConst(nodep->fromp());
@@ -632,10 +787,16 @@ public:
         emitCCallArgs(nodep, "", m_cfuncp->needProcess());
     }
     void visit(AstCAwait* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCAWAIT ");
+#endif
         putns(nodep, "co_await ");
         iterateConst(nodep->exprp());
     }
     void visit(AstCNew* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCNEW ");
+#endif
         if (VN_IS(nodep->dtypep(), VoidDType)) {
             // super.new case
             return;
@@ -647,6 +808,9 @@ public:
         puts(")");
     }
     void visit(AstCMethodHard* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCMETHODHARD ");
+#endif
         iterateConst(nodep->fromp());
         putns(nodep, nodep->usePtr() ? "->" : ".");
         putns(nodep, nodep->name());
@@ -666,6 +830,9 @@ public:
     }
     void visit(AstLambdaArgRef* nodep) override { putbs(nodep->nameProtect()); }
     void visit(AstWith* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTWITH ");
+#endif
         // With uses a C++11 lambda
         putnbs(nodep, "[&](");
         if (auto* const argrefp = nodep->indexArgRefp()) {
@@ -681,10 +848,16 @@ public:
         puts("}\n");
     }
     void visit(AstNodeCase* nodep) override {  // LCOV_EXCL_LINE
+#if PRINT_CALLS
+        puts("visitASTNODECASE ");
+#endif
         // In V3Case...
         nodep->v3fatalSrc("Case statements should have been reduced out");
     }
     void visit(AstComment* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCOMMENT ");
+#endif
         string at;
         if (nodep->showAt()) {
             at = " at " + nodep->fileline()->ascii();
@@ -697,6 +870,9 @@ public:
         iterateChildrenConst(nodep);
     }
     void visit(AstCoverOtherDecl* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCOVEROTHERDECL ");
+#endif
         putns(nodep, "vlSelf->__vlCoverInsert(");  // As Declared in emitCoverageDecl
         puts("&(vlSymsp->__Vcoverage[");
         puts(cvtToStr(nodep->dataDeclThisp()->binNum()));
@@ -725,6 +901,9 @@ public:
         puts(");\n");
     }
     void visit(AstCoverToggleDecl* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCOVERTOGGLEDECL ");
+#endif
         putns(nodep, "vlSelf->__vlCoverToggleInsert(");  // As Declared in emitCoverageDecl
         puts(cvtToStr(nodep->range().right()));
         puts(", ");
@@ -757,6 +936,9 @@ public:
         puts(");\n");
     }
     void visit(AstCoverInc* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCOVERINC ");
+#endif
         if (VN_IS(nodep->declp(), CoverOtherDecl)) {
             if (v3Global.opt.threads() > 1) {
                 putns(nodep, "vlSymsp->__Vcoverage[");
@@ -791,16 +973,25 @@ public:
     }
     void visit(AstDisableFork* nodep) override { putns(nodep, "vlProcess->disableFork();\n"); }
     void visit(AstCReturn* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCRETURN ");
+#endif
         putns(nodep, "return (");
         iterateAndNextConstNull(nodep->lhsp());
         puts(");\n");
     }
     void visit(AstDisplay* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTDISPLAY ");
+#endif
         string text = nodep->fmtp()->text();
         if (nodep->addNewline()) text += "\n";
         displayNode(nodep, nodep->fmtp()->scopeNamep(), text, nodep->fmtp()->exprsp(), false);
     }
     void visit(AstDumpCtl* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTDUMPCTL ");
+#endif
         switch (nodep->ctlType()) {
         case VDumpCtlType::FILE:
             putns(nodep, "vlSymsp->_vm_contextp__->dumpfile(");
@@ -840,6 +1031,9 @@ public:
         }
     }
     void visit(AstScopeName* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSCOPENAME ");
+#endif
         // For use under AstCCalls for dpiImports.  ScopeNames under
         // displays are handled in AstDisplay
         if (!nodep->dpiExport()) {
@@ -849,19 +1043,34 @@ public:
         }
     }
     void visit(AstSFormat* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSFORMAT ");
+#endif
         displayNode(nodep, nodep->fmtp()->scopeNamep(), nodep->fmtp()->text(),
                     nodep->fmtp()->exprsp(), false);
     }
     void visit(AstSFormatF* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSFORMATF ");
+#endif
         displayNode(nodep, nodep->scopeNamep(), nodep->text(), nodep->exprsp(), false);
     }
     void visit(AstFScanF* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFSCANF ");
+#endif
         displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true);
     }
     void visit(AstSScanF* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSSCANF ");
+#endif
         displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true);
     }
     void visit(AstValuePlusArgs* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTVALUEPLUSARGS ");
+#endif
         putns(nodep, "VL_VALUEPLUSARGS_IN");
         emitIQW(nodep->outp());
         puts("(");
@@ -874,11 +1083,17 @@ public:
         puts(")");
     }
     void visit(AstTestPlusArgs* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTESTPLUSARGS ");
+#endif
         putns(nodep, "VL_TESTPLUSARGS_I(");
         emitCvtPackStr(nodep->searchp());
         puts(")");
     }
     void visit(AstFError* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFERROR ");
+#endif
         putns(nodep, "VL_FERROR_I");
         puts(nodep->strp()->isString() ? "N(" : "W(");
         iterateAndNextConstNull(nodep->filep());
@@ -891,6 +1106,9 @@ public:
         puts(")");
     }
     void visit(AstFGetS* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFGETS ");
+#endif
         checkMaxWords(nodep);
         emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
     }
@@ -904,6 +1122,9 @@ public:
         }
     }
     void visit(AstFOpen* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFOPEN ");
+#endif
         putns(nodep, "VL_FOPEN_NN(");
         emitCvtPackStr(nodep->filenamep());
         putbs(", ");
@@ -913,11 +1134,17 @@ public:
         puts(");\n");
     }
     void visit(AstFOpenMcd* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFOPENMCD ");
+#endif
         putns(nodep, "VL_FOPEN_MCD_N(");
         emitCvtPackStr(nodep->filenamep());
         puts(");\n");
     }
     void visit(AstNodeReadWriteMem* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODEREADWRITEMEM ");
+#endif
         putns(nodep, nodep->cFuncPrefixp());
         puts("N(");
         puts(nodep->isHex() ? "true" : "false");
@@ -967,11 +1194,17 @@ public:
         puts(");\n");
     }
     void visit(AstFClose* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFCLOSE ");
+#endif
         putns(nodep, "VL_FCLOSE_I(");
         iterateAndNextConstNull(nodep->filep());
         puts("); ");
     }
     void visit(AstFFlush* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFFLUSH ");
+#endif
         if (!nodep->filep()) {
             putns(nodep, "Verilated::runFlushCallbacks();\n");
         } else {
@@ -981,6 +1214,9 @@ public:
         }
     }
     void visit(AstFSeek* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFSEEK ");
+#endif
         putns(nodep, "(VL_FSEEK_I(");
         iterateAndNextConstNull(nodep->filep());
         puts(", ");
@@ -990,16 +1226,25 @@ public:
         puts(") == -1 ? -1 : 0)");
     }
     void visit(AstFTell* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFTELL ");
+#endif
         putns(nodep, "VL_FTELL_I(");
         iterateAndNextConstNull(nodep->filep());
         puts(")");
     }
     void visit(AstFRewind* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFREWIND ");
+#endif
         putns(nodep, "(VL_FSEEK_I(");
         iterateAndNextConstNull(nodep->filep());
         puts(", 0, 0) == -1 ? -1 : 0)");
     }
     void visit(AstFRead* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFREAD ");
+#endif
         putns(nodep, "VL_FREAD_I(");
         puts(cvtToStr(nodep->memp()->widthMin()));  // Need real storage width
         putbs(", ");
@@ -1045,6 +1290,9 @@ public:
     void visit(AstStackTraceF* nodep) override { putns(nodep, "VL_STACKTRACE_N()"); }
     void visit(AstStackTraceT* nodep) override { putns(nodep, "VL_STACKTRACE();\n"); }
     void visit(AstSystemT* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSYSTEMT ");
+#endif
         putns(nodep, "(void)VL_SYSTEM_I");
         emitIQW(nodep->lhsp());
         puts("(");
@@ -1057,6 +1305,9 @@ public:
         puts(");\n");
     }
     void visit(AstSystemF* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSYSTEMF ");
+#endif
         putns(nodep, "VL_SYSTEM_I");
         emitIQW(nodep->lhsp());
         puts("(");
@@ -1069,6 +1320,9 @@ public:
         puts(")");
     }
     void visit(AstStmtExpr* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSTMTEXPR ");
+#endif
         if (VN_IS(nodep->exprp()->dtypep()->skipRefp(), VoidDType)) {
             putns(nodep, "");
         } else {
@@ -1078,6 +1332,9 @@ public:
         puts(";\n");
     }
     void visit(AstJumpBlock* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTJUMPBLOCK ");
+#endif
         // Allocate label number
         const size_t n = m_labelNumbers.size();
         const bool newEntry = m_labelNumbers.emplace(nodep, n).second;
@@ -1090,18 +1347,27 @@ public:
         puts("}\n");
     }
     void visit(AstJumpGo* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTJUMPGO ");
+#endif
         // Retrieve target label number - must already exist (from enclosing AstJumpBlock)
         const size_t n = m_labelNumbers.at(nodep->blockp());
         // Emit
         putns(nodep, "goto __Vlabel" + std::to_string(n) + ";\n");
     }
     void visit(AstCLocalScope* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCLOCALSCOPE ");
+#endif
         putns(nodep, "{\n");
         VL_RESTORER(m_createdScopeHash);
         iterateAndNextConstNull(nodep->stmtsp());
         puts("}\n");
     }
     void visit(AstWhile* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTWHILE ");
+#endif
         VL_RESTORER(m_createdScopeHash);
         putns(nodep, "while (");
         iterateAndNextConstNull(nodep->condp());
@@ -1111,12 +1377,16 @@ public:
         puts("}\n");
     }
     void visit(AstNodeIf* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODEIF ");
+#endif
         putns(nodep, "if (");
         if (!nodep->branchPred().unknown()) {
             puts(nodep->branchPred().ascii());
             puts("((");  // Two parens, so that VL_UNLIKELY((class<foo,bar>)) works
         }
-        iterateAndNextConstNull(nodep->condp());
+        //iterateAndNextConstNull(nodep->condp());
+        wrapInLogReadsMaybe(nodep->condp());
         if (!nodep->branchPred().unknown()) puts("))");
         puts(") {\n");
         {
@@ -1139,6 +1409,9 @@ public:
         }
     }
     void visit(AstExprStmt* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTEXPRSTMT ");
+#endif
         VL_RESTORER(m_createdScopeHash);
         // GCC allows compound statements in expressions, but this is not standard.
         // So we use an immediate-evaluation lambda and comma operator
@@ -1149,6 +1422,9 @@ public:
         puts(")");
     }
     void visit(AstStop* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSTOP ");
+#endif
         putns(nodep, "VL_STOP_MT(");
         putsQuoted(protect(nodep->fileline()->filename()));
         puts(", ");
@@ -1158,6 +1434,9 @@ public:
         puts(");\n");
     }
     void visit(AstFinish* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTFINISH ");
+#endif
         putns(nodep, "VL_FINISH_MT(");
         putsQuoted(protect(nodep->fileline()->filename()));
         puts(", ");
@@ -1165,6 +1444,9 @@ public:
         puts(", \"\");\n");
     }
     void visit(AstPrintTimeScale* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTPRINTTIMESCALE ");
+#endif
         putns(nodep, "VL_PRINTTIMESCALE(");
         putsQuoted(protect(nodep->prettyName()));
         puts(", ");
@@ -1172,12 +1454,21 @@ public:
         puts(", vlSymsp->_vm_contextp__);\n");
     }
     void visit(AstRand* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTRAND ");
+#endif
         emitOpName(nodep, nodep->emitC(), nodep->seedp(), nullptr, nullptr);
     }
     void visit(AstRandRNG* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTRANDRNG ");
+#endif
         emitOpName(nodep, nodep->emitC(), nullptr, nullptr, nullptr);
     }
     void visit(AstTime* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTIME ");
+#endif
         putns(nodep, "VL_TIME_UNITED_Q(");
         UASSERT_OBJ(!nodep->timeunit().isNone(), nodep, "$time has no units");
         puts(cvtToStr(nodep->timeunit().multiplier()
@@ -1185,6 +1476,9 @@ public:
         puts(")");
     }
     void visit(AstTimeD* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTIMED ");
+#endif
         putns(nodep, "VL_TIME_UNITED_D(");
         UASSERT_OBJ(!nodep->timeunit().isNone(), nodep, "$realtime has no units");
         puts(cvtToStr(nodep->timeunit().multiplier()
@@ -1192,6 +1486,9 @@ public:
         puts(")");
     }
     void visit(AstTimeFormat* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTIMEFORMAT ");
+#endif
         putns(nodep, "VL_TIMEFORMAT_IINI(");
         if (nodep->unitsp()) {
             puts("true, ");
@@ -1223,9 +1520,15 @@ public:
         puts(", vlSymsp->_vm_contextp__);\n");
     }
     void visit(AstTimePrecision* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTIMEPRECISION ");
+#endif
         putns(nodep, "vlSymsp->_vm_contextp__->timeprecision()");
     }
     void visit(AstNodeSimpleText* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODESIMPLETEXT ");
+#endif
         const string text
             = VSelfPointerText::replaceThis(m_inUC && m_useSelfForThis, nodep->text());
         if (nodep->tracking() || m_trackText) {
@@ -1235,6 +1538,9 @@ public:
         }
     }
     void visit(AstTextBlock* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTEXTBLOCK ");
+#endif
         visit(static_cast<AstNodeSimpleText*>(nodep));
         for (AstNode* childp = nodep->nodesp(); childp; childp = childp->nextp()) {
             iterateConst(childp);
@@ -1242,14 +1548,23 @@ public:
         }
     }
     void visit(AstCStmt* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCSTMT ");
+#endif
         putnbs(nodep, "");
         iterateAndNextConstNull(nodep->exprsp());
     }
     void visit(AstCExpr* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCEXPR ");
+#endif
         putnbs(nodep, "");
         iterateAndNextConstNull(nodep->exprsp());
     }
     void visit(AstUCStmt* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTUCSTMT ");
+#endif
         VL_RESTORER(m_inUC);
         m_inUC = true;
         putnbs(nodep, "");
@@ -1259,6 +1574,9 @@ public:
         puts("\n");
     }
     void visit(AstUCFunc* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTUCFUNC ");
+#endif
         VL_RESTORER(m_inUC);
         m_inUC = true;
         puts("\n");
@@ -1271,9 +1589,15 @@ public:
 
     // Operators
     void visit(AstNodeTermop* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODETERMOP ");
+#endif
         emitOpName(nodep, nodep->emitC(), nullptr, nullptr, nullptr);
     }
     void visit(AstNodeUniop* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODEUNIOP ");
+#endif
         if (nodep->emitCheckMaxWords()
             && (nodep->widthWords() > VL_MULS_MAX_WORDS
                 || nodep->lhsp()->widthWords() > VL_MULS_MAX_WORDS)) {
@@ -1294,6 +1618,9 @@ public:
         }
     }
     void visit(AstNodeBiop* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODEBIOP ");
+#endif
         if (nodep->emitCheckMaxWords() && nodep->widthWords() > VL_MULS_MAX_WORDS) {
             nodep->v3warn(
                 E_UNSUPPORTED,
@@ -1314,11 +1641,17 @@ public:
         }
     }
     void visit(AstNodeTriop* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNODETRIOP ");
+#endif
         UASSERT_OBJ(!emitSimpleOk(nodep), nodep, "Triop cannot be described in a simple way");
         emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nodep->thsp());
     }
     void visit(AstCvtPackString* nodep) override { emitCvtPackStr(nodep->lhsp()); }
     void visit(AstRedXor* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTREDXOR ");
+#endif
         if (nodep->lhsp()->isWide()) {
             visit(static_cast<AstNodeUniop*>(nodep));
         } else {
@@ -1335,6 +1668,9 @@ public:
         }
     }
     void visit(AstCCast* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCCAST ");
+#endif
         // Extending a value of the same word width is just a NOP.
         if (const AstClassRefDType* const classDtypep
             = VN_CAST(nodep->dtypep()->skipRefp(), ClassRefDType)) {
@@ -1352,6 +1688,9 @@ public:
         puts(")");
     }
     void visit(AstCond* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCOND ");
+#endif
         // Widths match up already, so we'll just use C++'s operator w/o any temps.
         if (nodep->thenp()->isWide()) {
             emitOpName(nodep, nodep->emitC(), nodep->condp(), nodep->thenp(), nodep->elsep());
@@ -1366,16 +1705,25 @@ public:
         }
     }
     void visit(AstMemberSel* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTMEMBERSEL ");
+#endif
         iterateAndNextConstNull(nodep->fromp());
         putnbs(nodep, "->");
         puts(nodep->varp()->nameProtect());
     }
     void visit(AstStructSel* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSTRUCTSEL ");
+#endif
         iterateAndNextConstNull(nodep->fromp());
         putnbs(nodep, ".");
         puts(nodep->nameProtect());
     }
     void visit(AstNullCheck* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNULLCHECK ");
+#endif
         putns(nodep, "VL_NULL_CHECK(");
         iterateAndNextConstNull(nodep->lhsp());
         puts(", ");
@@ -1385,17 +1733,26 @@ public:
         puts(")");
     }
     void visit(AstNewCopy* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTNEWCOPY ");
+#endif
         putns(nodep, "VL_NEW(" + EmitCUtil::prefixNameProtect(nodep->dtypep()));
         puts(", *");  // i.e. make into a reference
         iterateAndNextConstNull(nodep->rhsp());
         puts(")");
     }
     void visit(AstSel* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSEL ");
+#endif
         // Note ASSIGN checks for this on a LHS
         UASSERT_OBJ(nodep->widthMin() == nodep->widthConst(), nodep, "Width mismatch");
         emitOpName(nodep, nodep->emitC(), nodep->fromp(), nodep->lsbp(), nullptr);
     }
     void visit(AstReplicate* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTREPLICATE ");
+#endif
         if (nodep->srcp()->widthMin() == 1 && !nodep->isWide()) {
             UASSERT_OBJ((static_cast<int>(VN_AS(nodep->countp(), Const)->toUInt())
                          * nodep->srcp()->widthMin())
@@ -1415,6 +1772,9 @@ public:
         }
     }
     void visit(AstStreamL* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSTREAML ");
+#endif
         // Attempt to use a "fast" stream function for slice size = power of 2
         if (!nodep->isWide()) {
             const uint32_t isPow2 = VN_AS(nodep->rhsp(), Const)->num().countOnes() == 1;
@@ -1436,6 +1796,9 @@ public:
         emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
     }
     void visit(AstCastDynamic* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCASTDYNAMIC ");
+#endif
         putnbs(nodep, "VL_CAST_DYNAMIC(");
         iterateAndNextConstNull(nodep->fromp());
         puts(", ");
@@ -1443,6 +1806,9 @@ public:
         puts(")");
     }
     void visit(AstCountBits* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCOUNTBITS ");
+#endif
         putnbs(nodep, "VL_COUNTBITS_");
         emitIQW(nodep->lhsp());
         puts("(");
@@ -1465,6 +1831,9 @@ public:
     void visit(AstInitItem* nodep) override { iterateChildrenConst(nodep); }
     // Terminals
     void visit(AstVarRef* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTVARREF ");
+#endif
         const AstVar* const varp = nodep->varp();
         const AstNodeModule* const varModp = EmitCParentModule::get(varp);
         if (EmitCUtil::isConstPoolMod(varModp)) {
@@ -1483,8 +1852,17 @@ public:
             emitDereference(nodep, nodep->selfPointerProtect(m_useSelfForThis));
         }
         putns(nodep, nodep->varp()->nameProtect());
+        if (nodep->isNbaTarget()) {
+            //std::cout << "I WAS HERE " << nodep->varp()->name() << std::endl;
+            //std::cout << std::to_string(nodep->dtypep()->basicp()->width()) << std::endl;
+            //puts(std::to_string(nodep->dtypep()->basicp()->width()));
+            //puts(" ISTARGET");
+        }
     }
     void visit(AstAddrOfCFunc* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTADDROFCFUNC ");
+#endif
         // Note: Can be thought to handle more, but this is all that is needed right now
         const AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(funcp->isLoose(), nodep, "Cannot take address of non-loose method");
@@ -1492,6 +1870,9 @@ public:
         puts(funcNameProtect(funcp));
     }
     void visit(AstConst* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONST ");
+#endif
         if (m_emitConstInit) {
             EmitCConstInit::visit(nodep);
         } else if (nodep->isWide()) {
@@ -1503,6 +1884,9 @@ public:
         }
     }
     void visit(AstThisRef* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTTHISREF ");
+#endif
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         puts("{");
         puts(VSelfPointerText::replaceThis(m_useSelfForThis, "this"));
@@ -1511,11 +1895,17 @@ public:
 
     //
     void visit(AstMTaskBody* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTMTASKBODY ");
+#endif
         VL_RESTORER(m_useSelfForThis);
         m_useSelfForThis = true;
         iterateChildrenConst(nodep);
     }
     void visit(AstConsAssoc* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONSASSOC ");
+#endif
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         puts("()");
         if (nodep->defaultp()) {
@@ -1525,6 +1915,9 @@ public:
         }
     }
     void visit(AstSetAssoc* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSETASSOC ");
+#endif
         iterateAndNextConstNull(nodep->lhsp());
         putnbs(nodep, ".set(");
         iterateAndNextConstNull(nodep->keyp());
@@ -1534,6 +1927,9 @@ public:
         puts(")");
     }
     void visit(AstConsWildcard* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONSWILDCARD ");
+#endif
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         puts("()");
         if (nodep->defaultp()) {
@@ -1543,6 +1939,9 @@ public:
         }
     }
     void visit(AstSetWildcard* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTSETWILDCARD ");
+#endif
         iterateAndNextConstNull(nodep->lhsp());
         putnbs(nodep, ".set(");
         iterateAndNextConstNull(nodep->keyp());
@@ -1552,6 +1951,9 @@ public:
         puts(")");
     }
     void visit(AstConsDynArray* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONSDYNARRAY ");
+#endif
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         if (!nodep->lhsp()) {
             putns(nodep, "{}");
@@ -1570,6 +1972,9 @@ public:
         }
     }
     void visit(AstConsPackUOrStruct* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONSPACKUORSTRUCT ");
+#endif
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         puts("{");
         for (AstNode* memberp = nodep->membersp(); memberp; memberp = memberp->nextp()) {
@@ -1579,6 +1984,9 @@ public:
         puts("}");
     }
     void visit(AstConsPackMember* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONSPACKMEMBER ");
+#endif
         auto* const vdtypep = VN_AS(nodep->dtypep(), MemberDType);
         putnbs(nodep, ".");
         puts(vdtypep->name());
@@ -1586,6 +1994,9 @@ public:
         iterateConst(nodep->rhsp());
     }
     void visit(AstConsQueue* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCONSQUEUE ");
+#endif
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         if (!nodep->lhsp()) {
             puts("{}");
@@ -1604,10 +2015,16 @@ public:
         }
     }
     void visit(AstCReset* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTCRESET ");
+#endif
         AstVar* const varp = nodep->varrefp()->varp();
         emitVarReset(varp, nodep->constructing());
     }
     void visit(AstExecGraph* nodep) override {
+#if PRINT_CALLS
+        puts("visitASTEXECGRAPH ");
+#endif
         // The location of the AstExecGraph within the containing AstCFunc is where we want to
         // invoke the graph and wait for it to complete. Emitting the children does just that.
         UASSERT_OBJ(!nodep->mTaskBodiesp(), nodep, "These should have been lowered");
@@ -1616,6 +2033,9 @@ public:
 
     // Default
     void visit(AstNode* nodep) override {  // LCOV_EXCL_START
+#if PRINT_CALLS
+        puts("visitASTNODE ");
+#endif
         putns(nodep, "\n???? // "s + nodep->prettyTypeName() + "\n");
         iterateChildrenConst(nodep);
         if (!v3Global.opt.lintOnly()) {  // An internal problem, so suppress

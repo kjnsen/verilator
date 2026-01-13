@@ -1946,12 +1946,17 @@ class AstVar final : public AstNode {
         m_ignoreSchedWrite = false;
         m_dfgMultidriven = false;
     }
-
+private:
+    bool m_isNbaTarget = false;
+    
 public:
     AstVar(FileLine* fl, VVarType type, const string& name, VFlagChildDType, AstNodeDType* dtp)
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
+#if 0
+        std::cout << "Created AstVar 1 " << name << type << std::endl;
+#endif
         init();
         combineType(type);
         childDTypep(dtp);  // Only for parser
@@ -1961,6 +1966,9 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
+#if 0
+        std::cout << "Created AstVar 2 " << name << type << std::endl;
+#endif
         init();
         combineType(type);
         UASSERT(dtp, "AstVar created with no dtype");
@@ -1970,6 +1978,9 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
+#if 0
+        std::cout << "Created AstVar 3 " << name << type << std::endl;
+#endif
         init();
         combineType(type);
         dtypeSetLogicSized(wantwidth, VSigning::UNSIGNED);
@@ -1978,6 +1989,9 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
+#if 0
+        std::cout << "Created AstVar 4 " << name << type << std::endl;
+#endif
         init();
         combineType(type);
         dtypeSetBitSized(wantwidth, VSigning::UNSIGNED);
@@ -1986,6 +2000,9 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
+#if 0
+        std::cout << "Created AstVar 5 " << name << type << std::endl;
+#endif
         init();
         combineType(type);
         if (examplep->childDTypep()) childDTypep(examplep->childDTypep()->cloneTree(true));
@@ -1995,6 +2012,8 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     bool sameNode(const AstNode* samep) const override;
+    bool isNbaTarget() { return m_isNbaTarget; }
+    void isNbaTarget(bool isNbaTarget) { m_isNbaTarget = isNbaTarget; }
     string name() const override VL_MT_STABLE { return m_name; }  // * = Var name
     bool hasDType() const override VL_MT_SAFE { return true; }
     bool maybePointedTo() const override VL_MT_SAFE { return true; }

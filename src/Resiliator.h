@@ -21,6 +21,15 @@ class EmitCFunc;
 
 namespace Resiliator {
 
+    // Maximum number of NBA targets that were logged in a single LOG_READS.
+    // Set to correct value in V3EmitCFunc.h
+    extern int maxEmittedTargets;
+
+    // Called after the LOG_READS/LOG_WRITEs were emitted; uses maxEmittedTargets
+    void emitLogLogic();
+    void emitLogLogicHeader(); // helper
+    void emitLogLogicSource(); // helper
+
     struct SelectorInfo {
         AstNodeDType* dtypep;
         std::vector<AstNode*> idxPtrs;
@@ -42,7 +51,7 @@ namespace Resiliator {
         }
 
         std::vector<std::pair<AstNode*, SelectorInfo>>& nbaTargetsWithSelectors();
-};
+    };
 
 } // namespace Resiliator
 

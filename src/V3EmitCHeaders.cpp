@@ -646,6 +646,7 @@ class EmitCHeader final : public EmitCConstInit {
         if (v3Global.opt.coverage()) puts("#include \"verilated_cov.h\"\n");
         if (v3Global.usesTiming()) puts("#include \"verilated_timing.h\"\n");
         if (v3Global.useRandomizeMethods()) puts("#include \"verilated_random.h\"\n");
+        puts("#include \"resiliator_log.h\"\n");
 
         std::set<string> cuse_set;
         auto add_to_cuse_set = [&](string s) { cuse_set.insert(s); };
@@ -658,73 +659,6 @@ class EmitCHeader final : public EmitCConstInit {
 
         for (const string& s : cuse_set) puts(s);
         puts("\n");
-
-        ofp()->putsNoTracking(
-"#ifdef RESILIATOR_INSTRUMENT\n"
-"#undef RESILIATOR_INSTRUMENT\n"
-"\n"
-"#include <iostream>\n" // DONT FORGET THIS + NEXT LINE
-"\n"
-"static void handle_read(std::string signame, int index)\n"
-"{\n"
-"    std::cout << \"Read at \" << signame << \" bit \" << index << std::endl;\n"
-"}\n"
-"\n"
-"template <typename T, typename S>\n"
-"static void log_read_impl(T expr_lambda, S sigval, std::string signame)\n"
-"{\n"
-"    auto real_return = expr_lambda(sigval);\n"
-"\n"
-"    int index = 0;\n"
-"    for (S mask = 1; mask; mask <<= 1) {\n"
-"        if (expr_lambda(sigval ^ mask) != real_return) {\n"
-"            handle_read(signame, index);\n"
-"        }\n"
-"        ++index;\n"
-"    }\n"
-"}\n"
-"\n"
-"static void log_write_impl(std::string signame)\n"
-"{\n"
-"    std::cout << \"Write at \" << signame << std::endl;\n"
-"}\n"
-"\n"
-"#define EXPR_LAMBDA(expr, sig) \\\n"
-"    ([&](auto new_val)         \\\n"
-"    {                          \\\n"
-"        auto old_val = sig;    \\\n"
-"        sig = new_val;         \\\n"
-"        auto result = (expr);  \\\n"
-"        sig = old_val;         \\\n"
-"        return result;         \\\n"
-"    })\n"
-"#define LOG_READ(expr, sig) \\\n"
-"    log_read_impl(EXPR_LAMBDA(expr, sig), sig, std::string(#sig))\n"
-"\n"
-"// FOREACH macro for logging of reads\n"
-"#define FE_0(expr)\n"
-"#define FE_1(expr, sig) LOG_READ(expr, sig), \n"
-"#define FE_2(expr, sig, ...) LOG_READ(expr, sig), FE_1(expr, __VA_ARGS__)\n"
-"#define FE_3(expr, sig, ...) LOG_READ(expr, sig), FE_2(expr, __VA_ARGS__)\n"
-"#define FE_4(expr, sig, ...) LOG_READ(expr, sig), FE_3(expr, __VA_ARGS__)\n"
-"#define FE_5(expr, sig, ...) LOG_READ(expr, sig), FE_4(expr, __VA_ARGS__)\n"
-"#define FE_6(expr, sig, ...) LOG_READ(expr, sig), FE_5(expr, __VA_ARGS__)\n"
-"#define FE_7(expr, sig, ...) LOG_READ(expr, sig), FE_6(expr, __VA_ARGS__)\n"
-"#define FE_8(expr, sig, ...) LOG_READ(expr, sig), FE_7(expr, __VA_ARGS__)\n"
-"#define FE_9(expr, sig, ...) LOG_READ(expr, sig), FE_8(expr, __VA_ARGS__)\n"
-"\n"
-"#define GET_MACRO(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,NAME,...) NAME \n"
-"#define FOR_EACH(expr,...) \\\n"
-"  GET_MACRO(_0,__VA_ARGS__,FE_9,FE_8,FE_7,FE_6,FE_5,FE_4,FE_3,FE_2,FE_1,FE_0,)\\\n"
-"  (expr,__VA_ARGS__)\n"
-"#define LOG_READS(expr, ...) (FOR_EACH(expr, __VA_ARGS__) expr)\n"
-"#define LOG_WRITE(sig) (log_write_impl(std::string(#sig)), sig)\n"
-"#else\n"
-"#define LOG_READS(expr, ...) expr\n"
-"#define LOG_WRITE(sig) sig\n"
-"#endif // RESILIATOR_INSTRUMENT\n"
-"\n"
-        );
 
         emitAll(modp);
 

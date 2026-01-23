@@ -216,6 +216,7 @@ RAW_OBJS_PCH_ASTMT = \
   V3VariableOrder.o \
 
 RAW_OBJS_PCH_ASTNOMT = \
+  Resiliator.o \
   V3Active.o \
   V3ActiveTop.o \
   V3Assert.o \
@@ -333,6 +334,7 @@ VLCOV_OBJS = \
   VlcMain.o \
 
 NON_STANDALONE_HEADERS = \
+  Resiliator.h \
   V3AstInlines.h \
   V3AstNodeDType.h \
   V3AstNodeExpr.h \

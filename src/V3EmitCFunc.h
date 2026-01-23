@@ -323,29 +323,33 @@ public:
     // , target1, target1.numbits, {target1.idx1, target1.idx2, ...}, target2, ...
     // The Targets include indexing and member accesses
     // Example: target[0].__PVT__a[1] might emit ", target[0].__PVT__a[1], 4, {0,1}"
-    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets, bool omitFirstComma=false) {
+    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets, bool calledByWrite=false) {
+        bool writeTarget = calledByWrite;
+
         std::unordered_set<AstNode*> uniqueTargets;
 
         for (auto& targetPair : targets) {
             AstNode* target = targetPair.first;
             Resiliator::SelectorInfo& info = targetPair.second;
 
-            // Filter duplicates
-            bool duplicate = false;
-            for (AstNode* seenBeforeNode : uniqueTargets) {
-                if (target->sameTree(seenBeforeNode)) {
-                    duplicate = true;
-                    break;
+            // Filter duplicates, don't count write targets
+            if (!writeTarget) {
+                bool duplicate = false;
+                for (AstNode* seenBeforeNode : uniqueTargets) {
+                    if (target->sameTree(seenBeforeNode)) {
+                        duplicate = true;
+                        break;
+                    }
                 }
+                if (duplicate)
+                    continue;
+                uniqueTargets.insert(target);
+
+                puts(", ");
             }
-            if (duplicate)
-                continue;
-            uniqueTargets.insert(target);
+            writeTarget = false;
 
             // Emit the target (including selectors)
-            if (!omitFirstComma)
-                puts(", ");
-            omitFirstComma = false;
             // visit; can't call visit directly as it would always call visit(AstNode*)
             target->accept(*this);
 
@@ -375,7 +379,7 @@ public:
             }
 
             // Emit std::vector of indices
-            puts(", {");
+            puts(", std::vector<unsigned int>({");
             bool first = true;
             for (AstNode*& idxPtr : info.idxPtrs) {
                 if (!first)
@@ -383,8 +387,11 @@ public:
                 first = false;
                 idxPtr->accept(*this);
             }
-            puts("}");
+            puts("})");
         }
+        int numTargets = uniqueTargets.size();
+        if (numTargets > Resiliator::maxEmittedTargets)
+            Resiliator::maxEmittedTargets = numTargets;
     }
 
     void wrapInLogWriteMaybe(AstNode* nodep) {
@@ -714,9 +721,7 @@ public:
             if (!VN_IS(nodep->rhsp(), Const)) ofp()->putBreak();
             putns(nodep, "= ");
         }
-        if (rhs) {
-            wrapInLogReadsMaybe(nodep->rhsp());
-        }
+        if (rhs) wrapInLogReadsMaybe(nodep->rhsp());
         if (paren) puts(")");
         if (decind) ofp()->blockDec();
         puts(";\n");
@@ -1370,7 +1375,7 @@ public:
 #endif
         VL_RESTORER(m_createdScopeHash);
         putns(nodep, "while (");
-        iterateAndNextConstNull(nodep->condp());
+        wrapInLogReadsMaybe(nodep->condp());
         puts(") {\n");
         iterateAndNextConstNull(nodep->stmtsp());
         iterateAndNextConstNull(nodep->incsp());
@@ -1385,7 +1390,6 @@ public:
             puts(nodep->branchPred().ascii());
             puts("((");  // Two parens, so that VL_UNLIKELY((class<foo,bar>)) works
         }
-        //iterateAndNextConstNull(nodep->condp());
         wrapInLogReadsMaybe(nodep->condp());
         if (!nodep->branchPred().unknown()) puts("))");
         puts(") {\n");

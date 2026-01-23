@@ -111,6 +111,7 @@
 #include "V3Waiver.h"
 #include "V3Width.h"
 #include "V3WidthCommit.h"
+#include "Resiliator.h"
 
 #include <ctime>
 
@@ -637,6 +638,8 @@ static void process() {
         V3EmitV::emitvFiles();
         V3EmitC::emitcFiles();
     }
+
+    Resiliator::emitLogLogic();
 
     if (!v3Global.opt.lintOnly() && !v3Global.opt.serializeOnly() && !v3Global.opt.dpiHdrOnly()) {
         if (v3Global.opt.main()) V3EmitCMain::emit();

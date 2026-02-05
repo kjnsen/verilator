@@ -1045,11 +1045,18 @@ class DelayedVisitor final : public VNVisitor {
             }
             }
         }
+        std::string resiliator_opt = v3Global.opt.resiliator();
+        std::unordered_set<std::string> potentialNbaTargets;
         // Convert all NBAs
         for (const NBA& nba : m_nbas) {
             AstAssignDly* const nbap = nba.nodep;
             AstVarScope* const vscp = nba.vscp;
-            vscp->varp()->isNbaTarget(true);
+            if (!resiliator_opt.empty() &&
+                    vscp->prettyName().compare(0, resiliator_opt.length(), resiliator_opt) == 0) {
+                std::cout << "OPTION " << resiliator_opt << vscp->prettyName() << std::endl;
+                vscp->varp()->isNbaTarget(true);
+                potentialNbaTargets.insert(vscp->varp()->name());
+            }
             VarScopeInfo& vscpInfo = m_vscpInfo(vscp);
             // Run 'convert' step
             switch (vscpInfo.m_scheme) {
@@ -1096,6 +1103,7 @@ class DelayedVisitor final : public VNVisitor {
                 break;
             }
         }
+        V3Stats::addStatSum("numNbaTargets", potentialNbaTargets.size());
     }
     void visit(AstScope* nodep) override {
         VL_RESTORER(m_scopep);

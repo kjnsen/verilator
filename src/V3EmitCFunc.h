@@ -395,8 +395,13 @@ public:
     }
 
     void wrapInLogWriteMaybe(AstNode* nodep) {
+        if (v3Global.opt.resiliator().empty()) {
+            iterateAndNextConstNull(nodep);
+            return;
+        }
+
         // Determine the NBA targets in the expr
-        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep, this);
+        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep);
         std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
 
         // If root node is target, it has to be logged as write
@@ -420,8 +425,13 @@ public:
     }
 
     void wrapInLogReadsMaybe(AstNode* nodep) {
+        if (v3Global.opt.resiliator().empty()) {
+            iterateAndNextConstNull(nodep);
+            return;
+        }
+
         // Determine the NBA targets in the expr
-        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep, this);
+        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep);
         std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
 
         if (targets.size() > 0) {
@@ -469,6 +479,47 @@ public:
             }
         }
         puts(" {\n");
+
+        puts("#ifdef RESILIATOR_INSTRUMENT\n");
+
+        std::string nodeName = nodep->nameProtect();
+
+        // Distinguish between the FF-writing phase and
+        // the combinatorial signal writing phase
+        bool putIdle = false;
+        if (nodeName.find("nba_sequent") != std::string::npos) {
+            puts("g_eval_phase = EvalPhase::Sequent;\n");
+            putIdle = true;
+        } else if (nodeName.find("nba_comb") != std::string::npos) {
+            puts("g_eval_phase = EvalPhase::Comb;\n");
+            putIdle = true;
+        }
+
+        // g_symsp_path should contain an access path rooted at vlSymsp (s)
+        // that is equivalent to vlSelfRef in this emitted function
+        puts("g_symsp_path = \"s->");
+        size_t pos = nodeName.find("TOP");
+        if (pos != std::string::npos) {
+            int i = nodeName.length() - 1;
+            while (i > 1 && std::isdigit(nodeName[i]))
+                --i;
+
+            int numDigits = nodeName.length() - 1 - i;
+
+            // If name ends on regex __(0|[1-9][0-9]*)$, remove that part
+            // i points to the second underscore
+            if (numDigits > 0 && (nodeName[i+1] != '0' || numDigits == 1)
+                              && nodeName[i] == '_'
+                              && nodeName[i-1] == '_')
+                puts(nodeName.substr(pos, nodeName.length() - pos - numDigits - 2));
+            else
+                puts(nodeName.substr(pos, nodeName.length() - pos));
+        } else {
+            puts("TOP");
+        }
+        puts(".\";\n");
+
+        puts("#endif\n");
 
         // "+" in the debug indicates a print from the model
         puts("VL_DEBUG_IF(VL_DBG_MSGF(\"+  ");
@@ -538,6 +589,12 @@ public:
             putsDecoration(nodep, "// Final\n");
             iterateAndNextConstNull(nodep->finalsp());
         }
+
+        puts("#ifdef RESILIATOR_INSTRUMENT\n");
+        if (putIdle)
+            puts("g_eval_phase = EvalPhase::Idle;\n");
+        puts("g_symsp_path = \"\";\n");
+        puts("#endif\n");
 
         m_usevlSelfRef = false;
 
@@ -613,9 +670,11 @@ public:
                 } else {
                     puts("I(");
                 }
-                iterateAndNextConstNull(selp->lsbp());
+                wrapInLogReadsMaybe(selp->lsbp()); // Untested, how to trigger??
+                //iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
-                iterateAndNextConstNull(selp->fromp());
+                wrapInLogWriteMaybe(selp->fromp()); // Untested, how to trigger??
+                //iterateAndNextConstNull(selp->fromp());
                 if (rhs) puts(", ");
             } else {
                 putnbs(nodep, "VL_ASSIGNSEL_");
@@ -624,9 +683,11 @@ public:
                 puts("(");
                 putns(selp->fromp(), cvtToStr(selp->fromp()->widthMin()) + ", ");
                 puts(cvtToStr(nodep->widthMin()) + ", ");
-                iterateAndNextConstNull(selp->lsbp());
+                wrapInLogReadsMaybe(selp->lsbp()); // Untested, how to trigger??
+                //iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
-                iterateAndNextConstNull(selp->fromp());
+                wrapInLogWriteMaybe(selp->fromp()); // Untested, how to trigger??
+                //iterateAndNextConstNull(selp->fromp());
                 puts(", ");
             }
         } else if (const AstGetcRefN* const selp = VN_CAST(nodep->lhsp(), GetcRefN)) {
@@ -634,9 +695,11 @@ public:
             iterateAndNextConstNull(selp->lhsp());
             puts(" = ");
             putnbs(selp, "VL_PUTC_N(");
-            iterateAndNextConstNull(selp->lhsp());
+            wrapInLogWriteMaybe(selp->lhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(selp->lhsp());
             puts(", ");
-            iterateAndNextConstNull(selp->rhsp());
+            wrapInLogReadsMaybe(selp->rhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(selp->rhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->lhsp())) {
             puts("OPT3");
@@ -645,7 +708,8 @@ public:
             emitIQW(nodep);
             puts("(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            iterateAndNextConstNull(nodep->lhsp());
+            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->rhsp())) {
             puts("OPT4");
@@ -654,7 +718,8 @@ public:
             emitScIQW(varp);
             puts("(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            iterateAndNextConstNull(nodep->lhsp());
+            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (const AstCvtPackedToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtPackedToArray)) {
@@ -670,10 +735,12 @@ public:
             puts(", ");
             puts(cvtToStr(castp->fromp()->widthMin()));
             puts(", ");
-            iterateAndNextConstNull(nodep->lhsp());
+            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
-            iterateAndNextConstNull(castp->fromp());
+            wrapInLogReadsMaybe(castp->fromp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(castp->fromp());
         } else if (const AstCvtArrayToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtArrayToArray)) {
             puts("OPT6");
@@ -682,10 +749,12 @@ public:
             } else {
                 putns(castp, "VL_COPY_Q(");
             }
-            iterateAndNextConstNull(nodep->lhsp());
+            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
-            iterateAndNextConstNull(castp->fromp());
+            wrapInLogReadsMaybe(castp->fromp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(castp->fromp());
             puts(", ");
             puts(cvtToStr(castp->blockSize()));
             puts(", ");
@@ -709,7 +778,8 @@ public:
             puts("OPT8");
             putnbs(nodep, "VL_ASSIGN_W(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            iterateAndNextConstNull(nodep->lhsp());
+            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else {
             //puts("OPT9");
@@ -1856,12 +1926,6 @@ public:
             emitDereference(nodep, nodep->selfPointerProtect(m_useSelfForThis));
         }
         putns(nodep, nodep->varp()->nameProtect());
-        if (nodep->isNbaTarget()) {
-            //std::cout << "I WAS HERE " << nodep->varp()->name() << std::endl;
-            //std::cout << std::to_string(nodep->dtypep()->basicp()->width()) << std::endl;
-            //puts(std::to_string(nodep->dtypep()->basicp()->width()));
-            //puts(" ISTARGET");
-        }
     }
     void visit(AstAddrOfCFunc* nodep) override {
 #if PRINT_CALLS

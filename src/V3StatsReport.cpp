@@ -273,4 +273,10 @@ void V3Stats::summaryReport() {
     const double memory = memPeak / 1024.0 / 1024.0;
     if (VL_UNCOVERABLE(memory != 0.0)) std::cout << "; alloced " << memory << " MB";
     std::cout << "\n";
+    if (!v3Global.opt.resiliator().empty()) {
+        std::cout << "- Resiliator: Considering all signals with prefix "
+                  << v3Global.opt.resiliator() << " ("
+                  << static_cast<int>(V3Stats::getStatSum("numNbaTargets")) << " total, emitted "
+                  << static_cast<int>(V3Stats::getStatSum("numEmittedNbaTargets")) << " of them)\n";
+    }
 }

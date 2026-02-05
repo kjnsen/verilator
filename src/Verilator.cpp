@@ -639,7 +639,8 @@ static void process() {
         V3EmitC::emitcFiles();
     }
 
-    Resiliator::emitLogLogic();
+    if (!v3Global.opt.resiliator().empty())
+        Resiliator::emitLogLogic();
 
     if (!v3Global.opt.lintOnly() && !v3Global.opt.serializeOnly() && !v3Global.opt.dpiHdrOnly()) {
         if (v3Global.opt.main()) V3EmitCMain::emit();

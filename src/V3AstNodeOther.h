@@ -1954,7 +1954,8 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
-#if 0
+#define PRINT_ASTVAR_CREATIONS 0
+#if PRINT_ASTVAR_CREATIONS
         std::cout << "Created AstVar 1 " << name << type << std::endl;
 #endif
         init();
@@ -1966,7 +1967,7 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
-#if 0
+#if PRINT_ASTVAR_CREATIONS
         std::cout << "Created AstVar 2 " << name << type << std::endl;
 #endif
         init();
@@ -1978,7 +1979,7 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
-#if 0
+#if PRINT_ASTVAR_CREATIONS
         std::cout << "Created AstVar 3 " << name << type << std::endl;
 #endif
         init();
@@ -1989,7 +1990,7 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
-#if 0
+#if PRINT_ASTVAR_CREATIONS
         std::cout << "Created AstVar 4 " << name << type << std::endl;
 #endif
         init();
@@ -2000,7 +2001,7 @@ public:
         : ASTGEN_SUPER_Var(fl)
         , m_name{name}
         , m_origName{name} {
-#if 0
+#if PRINT_ASTVAR_CREATIONS
         std::cout << "Created AstVar 5 " << name << type << std::endl;
 #endif
         init();
@@ -2012,8 +2013,6 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     bool sameNode(const AstNode* samep) const override;
-    bool isNbaTarget() { return m_isNbaTarget; }
-    void isNbaTarget(bool isNbaTarget) { m_isNbaTarget = isNbaTarget; }
     string name() const override VL_MT_STABLE { return m_name; }  // * = Var name
     bool hasDType() const override VL_MT_SAFE { return true; }
     bool maybePointedTo() const override VL_MT_SAFE { return true; }
@@ -2092,6 +2091,8 @@ public:
         if (flag) m_funcLocalSticky = true;
     }
     void funcReturn(bool flag) { m_funcReturn = flag; }
+    void isNbaTarget(bool flag) { m_isNbaTarget = flag; }
+    bool isNbaTarget() const { return m_isNbaTarget; }
     void gotNansiType(bool flag) { m_gotNansiType = flag; }
     bool gotNansiType() { return m_gotNansiType; }
     void hasStrengthAssignment(bool flag) { m_hasStrengthAssignment = flag; }
@@ -2221,6 +2222,7 @@ public:
         if (fromp->attrFileDescr()) attrFileDescr(true);
         if (fromp->attrIsolateAssign()) attrIsolateAssign(true);
         if (fromp->isContinuously()) isContinuously(true);
+        if (fromp->isNbaTarget()) isNbaTarget(true);
     }
     void propagateWrapAttrFrom(const AstVar* fromp) {
         // Creating a function wrapper; keep attributes

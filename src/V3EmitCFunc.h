@@ -320,12 +320,13 @@ public:
     }
 
     // Emit the necessary info for each target:
-    // , target1, target1.numbits, {target1.idx1, target1.idx2, ...}, target2, ...
+    // , target1, target1.numbits, std::vector<unsigned int>({target1.idx1, target1.idx2, ...})
+    // , target2, ...
     // The Targets include indexing and member accesses
-    // Example: target[0].__PVT__a[1] might emit ", target[0].__PVT__a[1], 4, {0,1}"
-    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets, bool calledByWrite=false) {
-        bool writeTarget = calledByWrite;
-
+    // Example: target[0].__PVT__a[1] emits
+    // ", target[0].__PVT__a[1], 4, std::vector<unsigned int>({0,1})"
+    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets,
+                     bool calledByWrite=false) {
         std::unordered_set<AstNode*> uniqueTargets;
 
         for (auto& targetPair : targets) {
@@ -333,7 +334,7 @@ public:
             Resiliator::SelectorInfo& info = targetPair.second;
 
             // Filter duplicates, don't count write targets
-            if (!writeTarget) {
+            if (!calledByWrite) {
                 bool duplicate = false;
                 for (AstNode* seenBeforeNode : uniqueTargets) {
                     if (target->sameTree(seenBeforeNode)) {
@@ -346,12 +347,11 @@ public:
                 uniqueTargets.insert(target);
 
                 puts(", ");
-            }
-            writeTarget = false;
 
-            // Emit the target (including selectors)
-            // visit; can't call visit directly as it would always call visit(AstNode*)
-            target->accept(*this);
+                // Emit the target (including selectors)
+                // visit; can't call visit directly as it would always call visit(AstNode*)
+                target->accept(*this);
+            }
 
             // Emit number of bits
             puts(", ");
@@ -379,7 +379,7 @@ public:
             }
 
             // Emit std::vector of indices
-            puts(", std::vector<unsigned int>({");
+            puts(", LIST(");
             bool first = true;
             for (AstNode*& idxPtr : info.idxPtrs) {
                 if (!first)
@@ -387,11 +387,56 @@ public:
                 first = false;
                 idxPtr->accept(*this);
             }
-            puts("})");
+            puts(")");
+
+            // The indices in writes targets were logged already, so we can stop here
+            if (calledByWrite)
+                return;
         }
         int numTargets = uniqueTargets.size();
         if (numTargets > Resiliator::maxEmittedTargets)
             Resiliator::maxEmittedTargets = numTargets;
+    }
+
+    // Example: for input node a[b&c]->mem1[b|c] where a and b are NBA targets, it emits
+    // LOG_WRITE(a[LOG_READS(b&c, b, <#bits(b)>, std::vector<unsigned int>({}))] \
+    // ->mem1[LOG_READS(b|c, b, <#bits(b)>, std::vector<unsigned int>({}))]
+    bool emitWriteTargetWithIdxsLogged(AstNode* nodep) {
+        bool doLogWrite = false;
+
+        if (AstVarRef* vrefp = VN_CAST(nodep, VarRef)) {
+            if (vrefp->isNbaTarget()) {
+                puts("LOG_WRITE(");
+                doLogWrite = true;
+            }
+            nodep->accept(*this);
+            return doLogWrite;
+        }
+
+        // Indexing access
+        if (AstNodeBiop* biopp = Resiliator::isIndexing(nodep)) {
+            doLogWrite = emitWriteTargetWithIdxsLogged(biopp->lhsp());
+            puts("[");
+            wrapInLogReadsMaybe(biopp->rhsp());
+            puts("]");
+            return doLogWrite;
+        }
+        // Member access with StructSel
+        else if (AstStructSel* selp = VN_CAST(nodep, StructSel)) {
+            doLogWrite = emitWriteTargetWithIdxsLogged(selp->fromp());
+            putnbs(selp, ".");
+            puts(selp->nameProtect());
+            return doLogWrite;
+        }
+        // Member access with MemberSel
+        else if (AstMemberSel* selp = VN_CAST(nodep, MemberSel)) {
+            doLogWrite = emitWriteTargetWithIdxsLogged(selp->fromp());
+            putnbs(selp, "->");
+            puts(selp->varp()->nameProtect());
+            return doLogWrite;
+        }
+
+        return false;
     }
 
     void wrapInLogWriteMaybe(AstNode* nodep) {
@@ -400,28 +445,17 @@ public:
             return;
         }
 
-        // Determine the NBA targets in the expr
-        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep);
-        std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
+        bool doLogWrite = emitWriteTargetWithIdxsLogged(nodep);
 
-        // If root node is target, it has to be logged as write
-        // LOG_WRITE implements LOG_READS for all targets that are read (indices)
-        if (targets.size() > 0 && targets[0].first == nodep) {
-            puts("LOG_WRITE(");
-            emitTargets(targets, true);
+        if (doLogWrite) {
+            // Determine the NBA targets in the expr
+            Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep);
+            std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
+
+            // We already logged the reads, so by passing true, we only emit the write target
+            emitTargets(targets, /* calledByWrite */ true);
             puts(")");
         }
-        // Else log reads for all targets (must be indices)
-        else if (targets.size() > 0) {
-            puts("LOG_READS(");
-            // Output the expr
-            iterateAndNextConstNull(nodep);
-            emitTargets(targets);
-            puts(")");
-        }
-        // Or don't log anything, if no targets
-        else
-            iterateAndNextConstNull(nodep);
     }
 
     void wrapInLogReadsMaybe(AstNode* nodep) {

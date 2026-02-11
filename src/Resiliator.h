@@ -19,11 +19,12 @@ namespace Resiliator {
         std::vector<AstNode*> idxPtrs;
     };
 
+    AstNodeBiop* isIndexing(AstNode* nodep);
+
     class NbaTargetsWithSelectorsVisitor : public VNVisitor {
         std::vector<std::pair<AstNode*, SelectorInfo>> m_nbaTargetsWithSelectors;
 
     private:
-        AstNodeBiop* isIndexing(AstNode* nodep);
         AstNodeDType* trav(AstNode* nodep);
         AstNodeDType* hasNbaTargetAsChild(AstNode* nodep, SelectorInfo& info);
         void visit(AstNode* nodep) override;

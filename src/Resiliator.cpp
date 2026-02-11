@@ -23,7 +23,7 @@ void AstVarRef::isNbaTarget(bool isTarget)
     this->varp()->isNbaTarget(isTarget);
 }
 
-AstNodeBiop* Resiliator::NbaTargetsWithSelectorsVisitor::isIndexing(AstNode* nodep)
+AstNodeBiop* Resiliator::isIndexing(AstNode* nodep)
 {
     if (AstNodeSel* selp = VN_CAST(nodep, NodeSel))
         return selp;
@@ -175,52 +175,96 @@ struct AlphanumCmp {
 
 extern std::map<std::string, CycleVec, AlphanumCmp> g_accesses;
 
-void handle_read(std::string signame, int index, std::vector<unsigned int> idxs);
+void handle_read(const std::string& signame, int bit_index,
+                 std::initializer_list<unsigned int> idxs);
 
-template <typename T, typename S>
-void log_read_impl(T expr_lambda, S sigval, std::string signame, int numbits, std::vector<unsigned int> idxs) {
+template <typename T>
+T log_reads_impl(std::function<T()> expr_func,
+                 std::initializer_list<void *> addrs,
+                 std::initializer_list<const char *> names,
+                 std::initializer_list<int> numbits,
+                 std::initializer_list<std::initializer_list<unsigned int>> idxs)
+{
+    auto real_return = expr_func();
     if (!g_log_enabled)
-        return;
+        return real_return;
 
-    auto real_return = expr_lambda(sigval);
+    for (int i = 0; i < addrs.size(); ++i) {
+        int max_bit_index = *(numbits.begin() + i);
+        for (int bit_index = 0; bit_index < max_bit_index; ++bit_index) {
+            uint8_t *addr = static_cast<uint8_t *>(*(addrs.begin() + i));
+            int byte_offset = bit_index / 8;
+            int bit_offset = bit_index % 8;
 
-    int index = 0;
-    using UnsignedS = typename std::make_unsigned<S>::type;
-    for (UnsignedS mask = 1; mask && index < numbits; mask <<= 1) {
-        if (expr_lambda(sigval ^ mask) != real_return) {
-            handle_read(signame, index, idxs);
+            // Flip the bit, evaluate expr, undo flip
+            addr[byte_offset] ^= 1 << bit_offset;
+            auto res = expr_func();
+            addr[byte_offset] ^= 1 << bit_offset;
+
+            // Check if it had an effect
+            if (res != real_return)
+                handle_read(*(names.begin() + i), bit_index, *(idxs.begin() + i));
         }
-        ++index;
     }
+
+    return real_return;
 }
 
-void log_write_impl(std::string signame, int numbits, std::vector<unsigned int> idxs);
+template <typename T>
+auto log_reads(T expr_lambda,
+               std::initializer_list<void *> addrs,
+               std::initializer_list<const char *> names,
+               std::initializer_list<int> numbits,
+               std::initializer_list<std::initializer_list<unsigned int>> idxs)
+{
+    using RetType = decltype(expr_lambda());
+    
+    return log_reads_impl<RetType>(std::function<RetType()>(expr_lambda), 
+                                   addrs, names, numbits, idxs);
+}
 
-#define EXPR_LAMBDA(expr, sig) \
-    ([&](auto new_val)         \
-    {                          \
-        auto old_val = sig;    \
-        sig = new_val;         \
-        auto result = (expr);  \
-        sig = old_val;         \
-        return result;         \
-    })
-#define LOG_READ(expr, sig, bits, idxs) \
-    log_read_impl(EXPR_LAMBDA(expr, sig), sig, #sig, bits, idxs)
+void log_write_impl(const std::string& signame, int numbits,
+                    std::initializer_list<unsigned int> idxs);
+
+template <typename T>
+T& log_write(T& sigref, const char *signame, int numbits,
+             std::initializer_list<unsigned int> idxs)
+{
+    log_write_impl(signame, numbits, idxs);
+    return sigref;
+}
+
+#define EXPR_LAMBDA(expr) ([&](){return expr;})
+
+#define LIST(...) {__VA_ARGS__}
 
 // FOREACH macro helpers for logging of reads
-#define FE_0(expr)
-#define FE_1(expr, sig, bits, idxs) LOG_READ(expr, sig, bits, idxs),
+#define FE_0(expr) expr
+#define FE_1(expr, sig, bits, idxs) log_reads(EXPR_LAMBDA(expr), {&sig}, {#sig}, {bits}, {idxs})
 )"
     );
 
-    // Output needed FOREACH helper macros of the form:
-    // "#define FE_<i>(expr, sig, bits, idxs, ...) LOG_READ(expr, sig, bits, idxs), FE_<i-1>(expr, __VA_ARGS__)\n"
+    // Output FOREACH helper macros similar to FE_1
     for (int i = 2; i <= maxEmittedTargets; ++i) {
+        std::string params = "";
+        std::string addrs = "";
+        std::string strs = "";
+        std::string bits = "";
+        std::string idxs = "";
+
+        for (int j = 0; j < i; ++j) {
+            std::string num = cvtToStr(j);
+
+            params += ",s" + num + ",b" + num + ",i" + num;
+            addrs += "&s" + num + ",";
+            strs += "#s" + num + ",";
+            bits += "b" + num + ",";
+            idxs += "i" + num + ",";
+        }
         ofp->putsNoTracking(
-            "#define FE_" + cvtToStr(i) + "(expr, sig, bits, idxs, ...) "
-            "LOG_READ(expr, sig, bits, idxs), FE_" + cvtToStr(i-1)
-            + "(expr, __VA_ARGS__)\n"
+            "#define FE_" + cvtToStr(i) + "(expr" + params + ") "
+            "log_reads(EXPR_LAMBDA(expr), {" + addrs + "}, {" + strs + "}, "
+            "{" + bits + "}, {" + idxs + "})\n"
         );
     }
 
@@ -253,8 +297,8 @@ void log_write_impl(std::string signame, int numbits, std::vector<unsigned int> 
     ofp->putsNoTracking(
 R"() \
     (expr, ##__VA_ARGS__)
-#define LOG_READS(expr, ...) (FOR_EACH(expr, ##__VA_ARGS__) expr)
-#define LOG_WRITE(sig, bits, idxs, ...) (log_write_impl(#sig, bits, idxs), LOG_READS(sig, ##__VA_ARGS__))
+#define LOG_READS(expr, ...) FOR_EACH(expr, ##__VA_ARGS__)
+#define LOG_WRITE(sig, bits, idxs) log_write(sig, #sig, bits, idxs)
 
 #else // #ifdef RESILIATOR_INSTRUMENT
 
@@ -386,11 +430,12 @@ bool AlphanumCmp::operator()(const std::string& a, const std::string& b) const {
 
 std::map<std::string, CycleVec, AlphanumCmp> g_accesses;
 
-std::string prep_name(std::string& signame, int index, std::vector<unsigned int> idxs)
+std::string prep_name(const std::string& signame,
+                      std::initializer_list<unsigned int> idxs)
 {
     int open_brackets = 0;
     std::string result{};
-    std::vector<unsigned int>::iterator cur_idx = idxs.begin();
+    auto cur_idx = idxs.begin();
 
     for (char c : signame) {
         if (c == ']') {
@@ -413,10 +458,11 @@ std::string prep_name(std::string& signame, int index, std::vector<unsigned int>
     return result;
 }
 
-void handle_read(std::string signame, int index, std::vector<unsigned int> idxs)
+void handle_read(const std::string& signame, int bit_index,
+                 std::initializer_list<unsigned int> idxs)
 {
-    std::string name = prep_name(signame, index, idxs);
-    std::string full_name = name + "[" + std::to_string(index) + "]";
+    std::string name = prep_name(signame, idxs);
+    std::string full_name = name + "[" + std::to_string(bit_index) + "]";
 
     uint32_t cycle = g_cycle;
     if (!g_eval_posedge && g_eval_phase == EvalPhase::Comb)
@@ -424,18 +470,20 @@ void handle_read(std::string signame, int index, std::vector<unsigned int> idxs)
 
     g_accesses[full_name].add(cycle, /* isRead */ true);
     g_accesses[full_name].name(name);
-    g_accesses[full_name].index(index);
+    g_accesses[full_name].index(bit_index);
 }
 
-void log_write_impl(std::string signame, int numbits, std::vector<unsigned int> idxs)
+void log_write_impl(const std::string& signame, int numbits,
+                    std::initializer_list<unsigned int> idxs)
 {
     if (!g_log_enabled)
         return;
 
-    assert(g_eval_phase != EvalPhase::Comb && "Written to FF in combinatorial eval phase!\n");
+    assert(g_eval_phase != EvalPhase::Comb &&
+           "Written to FF in combinatorial eval phase!\n");
 
     for (int i = 0; i < numbits; ++i) {
-        std::string name = prep_name(signame, i, idxs);
+        std::string name = prep_name(signame, idxs);
         std::string full_name = name + "[" + std::to_string(i) + "]";
 
         g_accesses[full_name].add(g_cycle, /* isRead */ false);

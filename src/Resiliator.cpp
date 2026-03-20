@@ -28,6 +28,9 @@ AstNodeBiop* Resiliator::isIndexing(AstNode* nodep)
     if (AstNodeSel* selp = VN_CAST(nodep, NodeSel))
         return selp;
 
+    // Technically AstSels are indexing, but they are emitted in other ways
+    // like VL_SEL_WWII(...) and only for BLOCKTEMPs so far
+    /*
     if (AstSel* selp = VN_CAST(nodep, Sel)) {
         std::cout << "FOUND ASTSEL in isIndexing\n";
         std::cout << nodep->name() << "\n";
@@ -35,6 +38,7 @@ AstNodeBiop* Resiliator::isIndexing(AstNode* nodep)
         std::cout << nodep->dtypep() << "\n";
         nodep->dumpTree(std::cout, "- ");
     }
+    */
     if (AstSliceSel* selp = VN_CAST(nodep, SliceSel)) {
         std::cout << "FOUND ASTSLICESEL in isIndexing\n";
         std::cout << nodep->name() << "\n";
@@ -138,21 +142,7 @@ void Resiliator::emitLogLogicHeader()
 
     ofp->putsNoTracking(
 R"(
-bool isReadFirst(uint32_t val);
-int getCycle(uint32_t val);
-
-class CycleVec {
-    std::vector<uint32_t> m_data;
-    std::string m_name;
-    int m_index = -1;
-public:
-    std::vector<uint32_t>& data();
-    void name(std::string new_name);
-    std::string name();
-    void index(int new_index);
-    int index();
-    void add(uint32_t cycle, bool isRead);
-};
+#include <fstream>
 
 #ifdef RESILIATOR_INSTRUMENT
 
@@ -167,13 +157,48 @@ extern EvalPhase g_eval_phase;
 extern uint32_t g_cycle;
 extern bool g_log_enabled;
 extern bool g_eval_posedge;
+extern std::ofstream g_fd_logging;
+extern int g_last_cycle;
+
+#define READ_MASK        (1 << 0) // Is read access
+#define WRITE_MASK       (1 << 1) // Is write access
+#define WRITE_FIRST_MASK (1 << 2) // If read and write access: Is write first?
+
+struct status_rw {
+    uint8_t status;
+
+    status_rw(bool is_read) {
+        if (is_read)
+            status = READ_MASK;
+        else
+            status = WRITE_MASK;
+    }
+
+    void update(bool is_read) {
+        if ((status & READ_MASK) && (status & WRITE_MASK))
+            return;
+        if (is_read) {
+            if (!(status & READ_MASK))
+                status |= READ_MASK | WRITE_FIRST_MASK;
+        } else {
+            if (!(status & WRITE_MASK))
+                status |= WRITE_MASK;
+        }
+    }
+};
+
+// Cycle -> [sigid -> Read/Write status flags]
+extern std::map<uint32_t, std::unordered_map<uint32_t, status_rw>> g_active_cycles;
+// signame -> storage_id (id in output file) and bit index
+extern std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> g_storage_id;
+
 extern std::string g_symsp_path;
 
 struct AlphanumCmp {
     bool operator()(const std::string& a, const std::string& b) const;
 };
 
-extern std::map<std::string, CycleVec, AlphanumCmp> g_accesses;
+void flush_cycle(uint32_t cycle);
 
 void handle_read(const std::string& signame, int bit_index,
                  std::initializer_list<unsigned int> idxs);
@@ -225,12 +250,23 @@ auto log_reads(T expr_lambda,
 
 void log_write_impl(const std::string& signame, int numbits,
                     std::initializer_list<unsigned int> idxs);
+void log_write_offset_impl(const std::string& signame, int numbits,
+                           std::initializer_list<unsigned int> idxs,
+                           int offset);
 
 template <typename T>
 T& log_write(T& sigref, const char *signame, int numbits,
              std::initializer_list<unsigned int> idxs)
 {
     log_write_impl(signame, numbits, idxs);
+    return sigref;
+}
+
+template <typename T>
+T& log_write_offset(T& sigref, const char *signame, int numbits,
+             std::initializer_list<unsigned int> idxs, int offset)
+{
+    log_write_offset_impl(signame, numbits, idxs, offset);
     return sigref;
 }
 
@@ -299,11 +335,13 @@ R"() \
     (expr, ##__VA_ARGS__)
 #define LOG_READS(expr, ...) FOR_EACH(expr, ##__VA_ARGS__)
 #define LOG_WRITE(sig, bits, idxs) log_write(sig, #sig, bits, idxs)
+#define LOG_WRITE_OFFSET(sig, bits, idxs, off) log_write_offset(sig, #sig, bits, idxs, off)
 
 #else // #ifdef RESILIATOR_INSTRUMENT
 
 #define LOG_READS(expr, ...) expr
 #define LOG_WRITE(sig, ...) sig
+#define LOG_WRITE_OFFSET(sig, ...) sig
 
 #endif // RESILIATOR_INSTRUMENT
 )"
@@ -330,53 +368,6 @@ void Resiliator::emitLogLogicSource()
     ofp->putsNoTracking(
 R"(
 #include "resiliator_log.h"
-
-#define READ_MASK (1 << 31) // Is read access
-#define WRITE_MASK (1 << 30) // Is write access
-#define WRITE_FIRST_MASK (1 << 29) // If read and write access: Is write first?
-#define CYCLE_MASK 0x1fffffff
-
-bool isReadFirst(uint32_t val) {
-    return (val & READ_MASK) && !(val & WRITE_FIRST_MASK);
-}
-
-int getCycle(uint32_t val) {
-    return val & CYCLE_MASK;
-}
-
-std::vector<uint32_t>& CycleVec::data() {
-    return m_data;
-}
-
-void CycleVec::name(std::string new_name) {
-    m_name = new_name;
-}
-
-std::string CycleVec::name() {
-    return m_name;
-}
-
-void CycleVec::index(int new_index) {
-    m_index = new_index;
-}
-
-int CycleVec::index() {
-    return m_index;
-}
-
-void CycleVec::add(uint32_t cycle, bool isRead) {
-    if (m_data.empty() || getCycle(m_data.back()) != cycle) {
-        m_data.push_back(cycle | (isRead ? READ_MASK : WRITE_MASK));
-        return;
-    }
-    uint32_t& prev = m_data.back();
-    if ((prev & READ_MASK) && (prev & WRITE_MASK))
-        return;
-    if ((prev & READ_MASK) && !isRead)
-        prev = prev | WRITE_MASK;
-    else if ((prev & WRITE_MASK) && isRead)
-        prev = prev | READ_MASK | WRITE_FIRST_MASK;
-}
 
 #ifdef RESILIATOR_INSTRUMENT
 
@@ -428,7 +419,87 @@ bool AlphanumCmp::operator()(const std::string& a, const std::string& b) const {
     return a.size() < b.size();
 }
 
-std::map<std::string, CycleVec, AlphanumCmp> g_accesses;
+uint32_t highest_cyc_seen = 0;
+
+/*
+ * Format (each 32 bit):
+ * +-------------------------------------------------------------+
+ * | cycle | #sigs | sigid+status_rw 1 | sigid+status_rw 2 | ... |
+ * +-------------------------------------------------------------+
+ */
+void flush_cycle(uint32_t cycle)
+{
+    auto it = g_active_cycles.find(cycle);
+    if (it == g_active_cycles.end())
+        return;
+
+    std::unordered_map<uint32_t, status_rw>& data = it->second;
+
+    g_fd_logging.write(reinterpret_cast<const char*>(&cycle), sizeof(cycle));
+
+    uint32_t num_sigs = data.size();
+    g_fd_logging.write(reinterpret_cast<const char*>(&num_sigs), sizeof(num_sigs));
+
+    for (const auto& [sig_id, status] : data) {
+        uint32_t packed_data = (sig_id << 3) | status.status;
+        g_fd_logging.write(reinterpret_cast<const char*>(&packed_data), sizeof(packed_data));
+    }
+
+    // Free memory
+    g_active_cycles.erase(it);
+}
+
+// Track for each storage_id -> has it been accessed (and logged) once
+// after the injection window is over
+std::unordered_map<uint32_t, bool> accessed_after_window;
+
+void add(std::string& signame, uint32_t index, uint32_t cycle, bool is_read)
+{
+    auto it_id = g_storage_id.find(signame);
+    uint32_t id;
+
+    // Assign unique ID to signame, if it is a new signal
+    if (it_id == g_storage_id.end()) {
+        g_storage_id[signame] = std::pair<uint32_t, uint32_t>(g_storage_id.size(), index);
+        id = g_storage_id[signame].first;
+        accessed_after_window[id] = false;
+    } else {
+        id = (*it_id).second.first;
+    }
+
+    // Only log the first access of each signal
+    // after the injection window is over
+    if (g_last_cycle && cycle > g_last_cycle) {
+        if (accessed_after_window[id])
+            return;
+        else
+            accessed_after_window[id] = true;
+    }
+
+    // Process the access
+    auto& active_cycle = g_active_cycles[cycle];
+    auto it_cycles = active_cycle.find(id);
+    if (it_cycles == active_cycle.end())
+        active_cycle.emplace(id, is_read);
+    else
+        it_cycles->second.update(is_read);
+
+    // Potentially flush the data to the output file
+    if (cycle > highest_cyc_seen) {
+        highest_cyc_seen = cycle;
+
+        while (!g_active_cycles.empty()) {
+            uint32_t oldest_cycle = g_active_cycles.begin()->first;
+            
+            // We never step back by 2 cycles, so we can flush older cycles
+            if (oldest_cycle < highest_cyc_seen - 1) {
+                flush_cycle(oldest_cycle);
+            } else {
+                break; 
+            }
+        }
+    }
+}
 
 std::string prep_name(const std::string& signame,
                       std::initializer_list<unsigned int> idxs)
@@ -462,19 +533,17 @@ void handle_read(const std::string& signame, int bit_index,
                  std::initializer_list<unsigned int> idxs)
 {
     std::string name = prep_name(signame, idxs);
-    std::string full_name = name + "[" + std::to_string(bit_index) + "]";
 
     uint32_t cycle = g_cycle;
     if (!g_eval_posedge && g_eval_phase == EvalPhase::Comb)
         ++cycle;
 
-    g_accesses[full_name].add(cycle, /* isRead */ true);
-    g_accesses[full_name].name(name);
-    g_accesses[full_name].index(bit_index);
+    add(name, bit_index, cycle, /* is_read */ true);
 }
 
-void log_write_impl(const std::string& signame, int numbits,
-                    std::initializer_list<unsigned int> idxs)
+void log_write_offset_impl(const std::string& signame, int numbits,
+                           std::initializer_list<unsigned int> idxs,
+                           int offset)
 {
     if (!g_log_enabled)
         return;
@@ -482,14 +551,17 @@ void log_write_impl(const std::string& signame, int numbits,
     assert(g_eval_phase != EvalPhase::Comb &&
            "Written to FF in combinatorial eval phase!\n");
 
-    for (int i = 0; i < numbits; ++i) {
+    for (int i = offset; i < offset + numbits; ++i) {
         std::string name = prep_name(signame, idxs);
-        std::string full_name = name + "[" + std::to_string(i) + "]";
 
-        g_accesses[full_name].add(g_cycle, /* isRead */ false);
-        g_accesses[full_name].name(name);
-        g_accesses[full_name].index(i);
+        add(name, i, g_cycle, /* is_read */ false);
     }
+}
+
+void log_write_impl(const std::string& signame, int numbits,
+                    std::initializer_list<unsigned int> idxs)
+{
+    log_write_offset_impl(signame, numbits, idxs, 0);
 }
 
 #endif // RESILIATOR_INSTRUMENT

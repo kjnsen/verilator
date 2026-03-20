@@ -326,7 +326,7 @@ public:
     // Example: target[0].__PVT__a[1] emits
     // ", target[0].__PVT__a[1], 4, std::vector<unsigned int>({0,1})"
     void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets,
-                     bool calledByWrite=false) {
+                     bool calledByWrite=false, int nbits=-1) {
         std::unordered_set<AstNode*> uniqueTargets;
 
         for (auto& targetPair : targets) {
@@ -356,7 +356,9 @@ public:
             // Emit number of bits
             puts(", ");
             int width = info.dtypep->widthMin();
-            if (width <= 64)
+            if (nbits >= 0)
+                puts(cvtToStr(nbits));
+            else if (width <= 64)
                 puts(cvtToStr(width));
             // Handle VlWides
             else {
@@ -399,14 +401,17 @@ public:
     }
 
     // Example: for input node a[b&c]->mem1[b|c] where a and b are NBA targets, it emits
-    // LOG_WRITE(a[LOG_READS(b&c, b, <#bits(b)>, std::vector<unsigned int>({}))] \
+    // LOG_WRITE(a[LOG_READS(b&c, b, <#bits(b)>, std::vector<unsigned int>({}))]
     // ->mem1[LOG_READS(b|c, b, <#bits(b)>, std::vector<unsigned int>({}))]
-    bool emitWriteTargetWithIdxsLogged(AstNode* nodep) {
+    bool emitWriteTargetWithIdxsLogged(AstNode* nodep, bool useWithOffset) {
         bool doLogWrite = false;
 
         if (AstVarRef* vrefp = VN_CAST(nodep, VarRef)) {
             if (vrefp->isNbaTarget()) {
-                puts("LOG_WRITE(");
+                if (useWithOffset)
+                    puts("LOG_WRITE_OFFSET(");
+                else
+                    puts("LOG_WRITE(");
                 doLogWrite = true;
             }
             nodep->accept(*this);
@@ -415,7 +420,7 @@ public:
 
         // Indexing access
         if (AstNodeBiop* biopp = Resiliator::isIndexing(nodep)) {
-            doLogWrite = emitWriteTargetWithIdxsLogged(biopp->lhsp());
+            doLogWrite = emitWriteTargetWithIdxsLogged(biopp->lhsp(), useWithOffset);
             puts("[");
             wrapInLogReadsMaybe(biopp->rhsp());
             puts("]");
@@ -423,14 +428,14 @@ public:
         }
         // Member access with StructSel
         else if (AstStructSel* selp = VN_CAST(nodep, StructSel)) {
-            doLogWrite = emitWriteTargetWithIdxsLogged(selp->fromp());
+            doLogWrite = emitWriteTargetWithIdxsLogged(selp->fromp(), useWithOffset);
             putnbs(selp, ".");
             puts(selp->nameProtect());
             return doLogWrite;
         }
         // Member access with MemberSel
         else if (AstMemberSel* selp = VN_CAST(nodep, MemberSel)) {
-            doLogWrite = emitWriteTargetWithIdxsLogged(selp->fromp());
+            doLogWrite = emitWriteTargetWithIdxsLogged(selp->fromp(), useWithOffset);
             putnbs(selp, "->");
             puts(selp->varp()->nameProtect());
             return doLogWrite;
@@ -439,13 +444,14 @@ public:
         return false;
     }
 
-    void wrapInLogWriteMaybe(AstNode* nodep) {
+    void wrapInLogWriteMaybe(AstNode* nodep, int nbits=-1, AstNode* offset=nullptr) {
         if (v3Global.opt.resiliator().empty()) {
             iterateAndNextConstNull(nodep);
             return;
         }
 
-        bool doLogWrite = emitWriteTargetWithIdxsLogged(nodep);
+        bool useWithOffset = nbits >= 0;
+        bool doLogWrite = emitWriteTargetWithIdxsLogged(nodep, useWithOffset);
 
         if (doLogWrite) {
             // Determine the NBA targets in the expr
@@ -453,7 +459,14 @@ public:
             std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
 
             // We already logged the reads, so by passing true, we only emit the write target
-            emitTargets(targets, /* calledByWrite */ true);
+            emitTargets(targets, /* calledByWrite */ true, nbits);
+            if (useWithOffset) {
+                puts(", ");
+                if (offset)
+                    offset->accept(*this);
+                else
+                    puts("0");
+            }
             puts(")");
         }
     }
@@ -514,46 +527,48 @@ public:
         }
         puts(" {\n");
 
-        puts("#ifdef RESILIATOR_INSTRUMENT\n");
-
-        std::string nodeName = nodep->nameProtect();
-
-        // Distinguish between the FF-writing phase and
-        // the combinatorial signal writing phase
         bool putIdle = false;
-        if (nodeName.find("nba_sequent") != std::string::npos) {
-            puts("g_eval_phase = EvalPhase::Sequent;\n");
-            putIdle = true;
-        } else if (nodeName.find("nba_comb") != std::string::npos) {
-            puts("g_eval_phase = EvalPhase::Comb;\n");
-            putIdle = true;
+        if (!v3Global.opt.resiliator().empty()) {
+            puts("#ifdef RESILIATOR_INSTRUMENT\n");
+
+            std::string nodeName = nodep->nameProtect();
+
+            // Distinguish between the FF-writing phase and
+            // the combinatorial signal writing phase
+            if (nodeName.find("nba_sequent") != std::string::npos) {
+                puts("g_eval_phase = EvalPhase::Sequent;\n");
+                putIdle = true;
+            } else if (nodeName.find("nba_comb") != std::string::npos) {
+                puts("g_eval_phase = EvalPhase::Comb;\n");
+                putIdle = true;
+            }
+
+            // g_symsp_path should contain an access path rooted at vlSymsp (s)
+            // that is equivalent to vlSelfRef in this emitted function
+            puts("g_symsp_path = \"s->");
+            size_t pos = nodeName.find("TOP");
+            if (pos != std::string::npos) {
+                int i = nodeName.length() - 1;
+                while (i > 1 && std::isdigit(nodeName[i]))
+                    --i;
+
+                int numDigits = nodeName.length() - 1 - i;
+
+                // If name ends on regex __(0|[1-9][0-9]*)$, remove that part
+                // i points to the second underscore
+                if (numDigits > 0 && (nodeName[i+1] != '0' || numDigits == 1)
+                                  && nodeName[i] == '_'
+                                  && nodeName[i-1] == '_')
+                    puts(nodeName.substr(pos, nodeName.length() - pos - numDigits - 2));
+                else
+                    puts(nodeName.substr(pos, nodeName.length() - pos));
+            } else {
+                puts("TOP");
+            }
+            puts(".\";\n");
+
+            puts("#endif\n");
         }
-
-        // g_symsp_path should contain an access path rooted at vlSymsp (s)
-        // that is equivalent to vlSelfRef in this emitted function
-        puts("g_symsp_path = \"s->");
-        size_t pos = nodeName.find("TOP");
-        if (pos != std::string::npos) {
-            int i = nodeName.length() - 1;
-            while (i > 1 && std::isdigit(nodeName[i]))
-                --i;
-
-            int numDigits = nodeName.length() - 1 - i;
-
-            // If name ends on regex __(0|[1-9][0-9]*)$, remove that part
-            // i points to the second underscore
-            if (numDigits > 0 && (nodeName[i+1] != '0' || numDigits == 1)
-                              && nodeName[i] == '_'
-                              && nodeName[i-1] == '_')
-                puts(nodeName.substr(pos, nodeName.length() - pos - numDigits - 2));
-            else
-                puts(nodeName.substr(pos, nodeName.length() - pos));
-        } else {
-            puts("TOP");
-        }
-        puts(".\";\n");
-
-        puts("#endif\n");
 
         // "+" in the debug indicates a print from the model
         puts("VL_DEBUG_IF(VL_DBG_MSGF(\"+  ");
@@ -624,11 +639,13 @@ public:
             iterateAndNextConstNull(nodep->finalsp());
         }
 
-        puts("#ifdef RESILIATOR_INSTRUMENT\n");
-        if (putIdle)
-            puts("g_eval_phase = EvalPhase::Idle;\n");
-        puts("g_symsp_path = \"\";\n");
-        puts("#endif\n");
+        if (!v3Global.opt.resiliator().empty()) {
+            puts("#ifdef RESILIATOR_INSTRUMENT\n");
+            if (putIdle)
+                puts("g_eval_phase = EvalPhase::Idle;\n");
+            puts("g_symsp_path = \"\";\n");
+            puts("#endif\n");
+        }
 
         m_usevlSelfRef = false;
 
@@ -693,7 +710,7 @@ public:
         bool decind = false;
         bool rhs = true;
         if (AstSel* const selp = VN_CAST(nodep->lhsp(), Sel)) {
-            puts("OPT1");
+            //puts("OPT1");
             UASSERT_OBJ(selp->widthMin() == selp->widthConst(), selp, "Width mismatch");
             if (selp->widthMin() == 1) {
                 putnbs(nodep, "VL_ASSIGNBIT_");
@@ -707,7 +724,7 @@ public:
                 wrapInLogReadsMaybe(selp->lsbp()); // Untested, how to trigger??
                 //iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
-                wrapInLogWriteMaybe(selp->fromp()); // Untested, how to trigger??
+                wrapInLogWriteMaybe(selp->fromp(), 1, selp->lsbp()); // Untested, how to trigger??
                 //iterateAndNextConstNull(selp->fromp());
                 if (rhs) puts(", ");
             } else {
@@ -720,39 +737,40 @@ public:
                 wrapInLogReadsMaybe(selp->lsbp()); // Untested, how to trigger??
                 //iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
-                wrapInLogWriteMaybe(selp->fromp()); // Untested, how to trigger??
+                wrapInLogWriteMaybe(selp->fromp(), nodep->widthMin(), selp->lsbp()); // Untested, how to trigger??
                 //iterateAndNextConstNull(selp->fromp());
                 puts(", ");
             }
         } else if (const AstGetcRefN* const selp = VN_CAST(nodep->lhsp(), GetcRefN)) {
-            puts("OPT2");
-            iterateAndNextConstNull(selp->lhsp());
+            //puts("OPT2");
+            // Write one char (8 bit) at lhs[rhs]
+            wrapInLogWriteMaybe(selp->lhsp(), 8, selp->rhsp()); // Untested, how to trigger??
+            //iterateAndNextConstNull(selp->lhsp());
             puts(" = ");
             putnbs(selp, "VL_PUTC_N(");
-            wrapInLogWriteMaybe(selp->lhsp()); // Untested, how to trigger??
-            //iterateAndNextConstNull(selp->lhsp());
+            iterateAndNextConstNull(selp->lhsp());
             puts(", ");
             wrapInLogReadsMaybe(selp->rhsp()); // Untested, how to trigger??
             //iterateAndNextConstNull(selp->rhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->lhsp())) {
-            puts("OPT3");
+            //puts("OPT3");
             putnbs(varp, "VL_ASSIGN_");  // Set a systemC variable
             emitScIQW(varp);
             emitIQW(nodep);
             puts("(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            wrapInLogWriteMaybe(nodep->lhsp(), nodep->widthMin()); // Untested, how to trigger??
             //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->rhsp())) {
-            puts("OPT4");
+            //puts("OPT4");
             putnbs(varp, "VL_ASSIGN_");  // Get a systemC variable
             emitIQW(nodep);
             emitScIQW(varp);
             puts("(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            wrapInLogWriteMaybe(nodep->lhsp(), nodep->widthMin()); // Untested, how to trigger??
             //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (const AstCvtPackedToArray* const castp
@@ -769,7 +787,11 @@ public:
             puts(", ");
             puts(cvtToStr(castp->fromp()->widthMin()));
             puts(", ");
-            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            // I don't think this works
+            // Looks like it performs conversion from 32 bit to array, signature: 
+            // VL_UNPACK_RI_I(int lbits, int rbits, VlQueue<CData>& q, IData from)
+            // divides rbits bits of from into pieces of size lbits and puts these pieces into q
+            wrapInLogWriteMaybe(nodep->lhsp(), castp->dtypep()->subDTypep()->widthMin()); // Untested, how to trigger??
             //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
@@ -783,7 +805,11 @@ public:
             } else {
                 putns(castp, "VL_COPY_Q(");
             }
-            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            // I don't think this works, similar to case above
+            // Looks like it performs conversion one array to another array
+            // using potentially different amounts of bits per element, signature:
+            // VL_COPY_Q(VlQueue<T>& q, const VlQueue<T>& from, int lbits, int srcElementBits, int dstElementBits)
+            wrapInLogWriteMaybe(nodep->lhsp(), castp->dstElementBits()); // Untested, how to trigger??
             //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
@@ -804,15 +830,20 @@ public:
                    && !VN_IS(nodep->rhsp(), StructSel)  //
                    && !VN_IS(nodep->rhsp(), ArraySel)  //
                    && !VN_IS(nodep->rhsp(), ExprStmt)) {
-            puts("OPT7");
+            //puts("OPT7");
             // Wide functions assign into the array directly, don't need separate assign statement
             m_wideTempRefp = VN_AS(nodep->lhsp(), VarRef);
+            // As an exception, put an extra log_write outside of where it is used
+            if (m_wideTempRefp->isNbaTarget()) {
+                wrapInLogWriteMaybe(m_wideTempRefp, m_wideTempRefp->widthMin());
+                puts(", ");
+            }
             paren = false;
         } else if (nodep->isWide() && !VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
-            puts("OPT8");
+            //puts("OPT8");
             putnbs(nodep, "VL_ASSIGN_W(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            wrapInLogWriteMaybe(nodep->lhsp()); // Untested, how to trigger??
+            wrapInLogWriteMaybe(nodep->lhsp(), nodep->widthMin()); // Untested, how to trigger??
             //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else {

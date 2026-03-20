@@ -788,7 +788,7 @@ public:
             puts(cvtToStr(castp->fromp()->widthMin()));
             puts(", ");
             // I don't think this works
-            // Looks like it performs conversion from 32 bit to array, signature: 
+            // Looks like it performs conversion from 32 bit to array, signature:
             // VL_UNPACK_RI_I(int lbits, int rbits, VlQueue<CData>& q, IData from)
             // divides rbits bits of from into pieces of size lbits and puts these pieces into q
             wrapInLogWriteMaybe(nodep->lhsp(), castp->dtypep()->subDTypep()->widthMin()); // Untested, how to trigger??

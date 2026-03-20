@@ -8,7 +8,7 @@ std::unordered_set<std::string> emittedTargets;
 
 class ResiliatorError : public std::runtime_error {
 public:
-    explicit ResiliatorError(const std::string& msg) 
+    explicit ResiliatorError(const std::string& msg)
         : std::runtime_error("Resiliator reports the following error:\n\n\t"
                              + msg + "\n") {}
 };
@@ -54,7 +54,7 @@ AstNodeDType* Resiliator::NbaTargetsWithSelectorsVisitor::hasNbaTargetAsChild(As
 {
     if (!nodep)
         return nullptr;
-    
+
     if (AstVarRef* vrefp = VN_CAST(nodep, VarRef)) {
         if (vrefp->isNbaTarget()) {
             emittedTargets.insert(vrefp->varp()->name());
@@ -76,7 +76,7 @@ AstNodeDType* Resiliator::NbaTargetsWithSelectorsVisitor::hasNbaTargetAsChild(As
         // Don't handle indexed basic dtypes (#bits > 64) here
         if (AstBasicDType* basicp = VN_CAST(childDTypep, BasicDType))
             return basicp;
-        
+
         // Packed structs/unions are essentially basic dtypes
         if (AstNodeUOrStructDType* UOrSp = VN_CAST(childDTypep, NodeUOrStructDType))
             return UOrSp;
@@ -243,8 +243,8 @@ auto log_reads(T expr_lambda,
                std::initializer_list<std::initializer_list<unsigned int>> idxs)
 {
     using RetType = decltype(expr_lambda());
-    
-    return log_reads_impl<RetType>(std::function<RetType()>(expr_lambda), 
+
+    return log_reads_impl<RetType>(std::function<RetType()>(expr_lambda),
                                    addrs, names, numbits, idxs);
 }
 
@@ -376,7 +376,7 @@ std::string g_symsp_path = "";
 
 bool AlphanumCmp::operator()(const std::string& a, const std::string& b) const {
     size_t i = 0, j = 0;
-    
+
     while (i < a.size() && j < b.size()) {
         // If both characters are digits
         if (std::isdigit(a[i]) && std::isdigit(b[j])) {
@@ -490,12 +490,12 @@ void add(std::string& signame, uint32_t index, uint32_t cycle, bool is_read)
 
         while (!g_active_cycles.empty()) {
             uint32_t oldest_cycle = g_active_cycles.begin()->first;
-            
+
             // We never step back by 2 cycles, so we can flush older cycles
             if (oldest_cycle < highest_cyc_seen - 1) {
                 flush_cycle(oldest_cycle);
             } else {
-                break; 
+                break;
             }
         }
     }

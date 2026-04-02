@@ -158,6 +158,7 @@ extern uint32_t g_cycle;
 extern bool g_log_enabled;
 extern bool g_eval_posedge;
 extern std::ofstream g_fd_logging;
+extern std::ofstream g_fd_id2name;
 extern int g_last_cycle;
 
 #define READ_MASK        (1 << 0) // Is read access
@@ -190,7 +191,7 @@ struct status_rw {
 // Cycle -> [sigid -> Read/Write status flags]
 extern std::map<uint32_t, std::unordered_map<uint32_t, status_rw>> g_active_cycles;
 // signame -> storage_id (id in output file) and bit index
-extern std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> g_storage_id;
+extern std::unordered_map<std::string, uint32_t> g_storage_id;
 
 extern std::string g_symsp_path;
 
@@ -455,16 +456,18 @@ std::unordered_map<uint32_t, bool> accessed_after_window;
 
 void add(std::string& signame, uint32_t index, uint32_t cycle, bool is_read)
 {
-    auto it_id = g_storage_id.find(signame);
+    std::string full_name = signame + "[" + std::to_string(index) + "]";
+    auto it_id = g_storage_id.find(full_name);
     uint32_t id;
 
-    // Assign unique ID to signame, if it is a new signal
+    // Assign unique ID to signal name, if it is a new signal
     if (it_id == g_storage_id.end()) {
-        g_storage_id[signame] = std::pair<uint32_t, uint32_t>(g_storage_id.size(), index);
-        id = g_storage_id[signame].first;
+        g_storage_id[full_name] = g_storage_id.size();
+        id = g_storage_id[full_name];
         accessed_after_window[id] = false;
+        g_fd_id2name << id << ":" << full_name << std::endl;
     } else {
-        id = (*it_id).second.first;
+        id = (*it_id).second;
     }
 
     // Only log the first access of each signal

@@ -407,7 +407,7 @@ public:
         bool doLogWrite = false;
 
         if (AstVarRef* vrefp = VN_CAST(nodep, VarRef)) {
-            if (vrefp->isNbaTarget()) {
+            if (vrefp->isResiliatorTarget()) {
                 if (useWithOffset)
                     puts("LOG_WRITE_OFFSET(");
                 else
@@ -455,8 +455,8 @@ public:
 
         if (doLogWrite) {
             // Determine the NBA targets in the expr
-            Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep);
-            std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
+            Resiliator::TargetsWithSelectorsVisitor targetsHelper(nodep);
+            std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.targetsWithSelectors();
 
             // We already logged the reads, so by passing true, we only emit the write target
             emitTargets(targets, /* calledByWrite */ true, nbits);
@@ -478,8 +478,8 @@ public:
         }
 
         // Determine the NBA targets in the expr
-        Resiliator::NbaTargetsWithSelectorsVisitor targetsHelper(nodep);
-        std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.nbaTargetsWithSelectors();
+        Resiliator::TargetsWithSelectorsVisitor targetsHelper(nodep);
+        std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.targetsWithSelectors();
 
         if (targets.size() > 0) {
             puts("LOG_READS(");
@@ -834,7 +834,7 @@ public:
             // Wide functions assign into the array directly, don't need separate assign statement
             m_wideTempRefp = VN_AS(nodep->lhsp(), VarRef);
             // As an exception, put an extra log_write outside of where it is used
-            if (m_wideTempRefp->isNbaTarget()) {
+            if (m_wideTempRefp->isResiliatorTarget()) {
                 wrapInLogWriteMaybe(m_wideTempRefp, m_wideTempRefp->widthMin());
                 puts(", ");
             }

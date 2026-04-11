@@ -1948,6 +1948,7 @@ class AstVar final : public AstNode {
     }
 private:
     bool m_isNbaTarget = false;
+    bool m_isResiliatorTarget = false;
     
 public:
     AstVar(FileLine* fl, VVarType type, const string& name, VFlagChildDType, AstNodeDType* dtp)
@@ -2093,6 +2094,8 @@ public:
     void funcReturn(bool flag) { m_funcReturn = flag; }
     void isNbaTarget(bool flag) { m_isNbaTarget = flag; }
     bool isNbaTarget() const { return m_isNbaTarget; }
+    void isResiliatorTarget(bool flag) { m_isResiliatorTarget = flag; }
+    bool isResiliatorTarget() const { return m_isResiliatorTarget; }
     void gotNansiType(bool flag) { m_gotNansiType = flag; }
     bool gotNansiType() { return m_gotNansiType; }
     void hasStrengthAssignment(bool flag) { m_hasStrengthAssignment = flag; }
@@ -2223,6 +2226,7 @@ public:
         if (fromp->attrIsolateAssign()) attrIsolateAssign(true);
         if (fromp->isContinuously()) isContinuously(true);
         if (fromp->isNbaTarget()) isNbaTarget(true);
+        if (fromp->isResiliatorTarget()) isResiliatorTarget(true);
     }
     void propagateWrapAttrFrom(const AstVar* fromp) {
         // Creating a function wrapper; keep attributes

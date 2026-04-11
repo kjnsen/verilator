@@ -3,6 +3,8 @@
 #ifndef VERILATOR_RESILIATOR_H_
 #define VERILATOR_RESILIATOR_H_
 
+#include "V3File.h"
+
 namespace Resiliator {
 
     // Maximum number of NBA targets that were logged in a single LOG_READS.
@@ -11,8 +13,34 @@ namespace Resiliator {
 
     // Called after the LOG_READS/LOG_WRITEs were emitted; uses maxEmittedTargets
     void emitLogLogic();
-    void emitLogLogicHeader(); // helper
-    void emitLogLogicSource(); // helper
+    // Helpers
+    void emitLogLogicHeader();
+    void emitLogLogicSource();
+
+    struct Ofps {
+        V3OutCFile* h;       // resiliator_hash.h
+        V3OutCFile* cpp;     // resiliator_hash.cpp
+        V3OutCFile* init;    // resiliator_hash_init.cpp
+        V3OutCFile* arrs;    // resiliator_hash_arrays.cpp
+        V3OutCFile* tmap;    // resiliator_hash_targetmap.cpp
+        std::ofstream* keys; // resiliator_hash_keys.bin
+    };
+
+    void emitHashLogic();
+    // Helpers
+    uint64_t randUniqueU64();
+    std::string emitBasicHashLine(
+        const std::string& varNameProtected, const std::string& suffix,
+        std::vector<std::pair<std::string, int>> dimensions, Ofps& ofps,
+        bool isResiliatorTarget);
+    std::string emitVarHashRecurse(
+        const AstVar* varp, const std::string& varNameProtected,
+        AstNodeDType* dtypep, int depth, const std::string& suffix,
+        std::vector<std::pair<std::string, int>> dimensions, Ofps& ofps);
+#if 0
+    void walkModules(
+        AstNodeModule* curModp, const std::string& curPath, Ofps& ofps);
+#endif
 
     struct SelectorInfo {
         AstNodeDType* dtypep;
@@ -21,20 +49,20 @@ namespace Resiliator {
 
     AstNodeBiop* isIndexing(AstNode* nodep);
 
-    class NbaTargetsWithSelectorsVisitor : public VNVisitor {
-        std::vector<std::pair<AstNode*, SelectorInfo>> m_nbaTargetsWithSelectors;
+    class TargetsWithSelectorsVisitor : public VNVisitor {
+        std::vector<std::pair<AstNode*, SelectorInfo>> m_targetsWithSelectors;
 
     private:
         AstNodeDType* trav(AstNode* nodep);
-        AstNodeDType* hasNbaTargetAsChild(AstNode* nodep, SelectorInfo& info);
+        AstNodeDType* hasTargetAsChild(AstNode* nodep, SelectorInfo& info);
         void visit(AstNode* nodep) override;
 
     public:
-        explicit NbaTargetsWithSelectorsVisitor(AstNode* nodep) {
+        explicit TargetsWithSelectorsVisitor(AstNode* nodep) {
             iterate(nodep);
         }
 
-        std::vector<std::pair<AstNode*, SelectorInfo>>& nbaTargetsWithSelectors();
+        std::vector<std::pair<AstNode*, SelectorInfo>>& targetsWithSelectors();
     };
 
 } // namespace Resiliator

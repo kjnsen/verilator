@@ -276,7 +276,7 @@ void V3Stats::summaryReport() {
     if (!v3Global.opt.resiliator().empty()) {
         std::cout << "- Resiliator: Considering all signals with prefix "
                   << v3Global.opt.resiliator() << " ("
-                  << static_cast<int>(V3Stats::getStatSum("numNbaTargets")) << " total, emitted "
-                  << static_cast<int>(V3Stats::getStatSum("numEmittedNbaTargets")) << " of them)\n";
+                  << static_cast<int>(V3Stats::getStatSum("numResiliatorTargets")) << " total, emitted "
+                  << static_cast<int>(V3Stats::getStatSum("numEmittedTargets")) << " of them)\n";
     }
 }

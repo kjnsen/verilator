@@ -42,6 +42,9 @@ namespace Resiliator {
         AstNodeModule* curModp, const std::string& curPath, Ofps& ofps);
 #endif
 
+    void markEvalFunctions();
+    void markEvalFuncsRecurse(AstCFunc* nodep, int depth);
+
     struct SelectorInfo {
         AstNodeDType* dtypep;
         std::vector<AstNode*> idxPtrs;

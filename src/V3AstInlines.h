@@ -213,4 +213,6 @@ AstVarXRef::AstVarXRef(FileLine* fl, AstVar* varp, const string& dotted, const V
 
 AstStmtExpr* AstNodeExpr::makeStmt() { return new AstStmtExpr{fileline(), this}; }
 
+inline bool AstNodeCCall::isEvalSubFunc() const { return m_funcp->isEvalSubFunc(); }
+
 #endif  // Guard

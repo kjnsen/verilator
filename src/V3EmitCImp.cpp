@@ -20,6 +20,7 @@
 #include "V3EmitCFunc.h"
 #include "V3ThreadPool.h"
 #include "V3UniqueNames.h"
+#include "V3Os.h"
 
 #include <map>
 #include <set>
@@ -184,8 +185,55 @@ class EmitCImp final : EmitCFunc {
                 filename = m_uniqueNames.get(filename);
             }
             if (m_slow) filename += "__Slow";
+            string filenameResiliatorWrapper = filename + "_resiliator.cpp";
             filename += ".cpp";
-            AstCFile* const filep = createCFile(filename, /* slow: */ m_slow, /* source: */ true);
+
+            bool createWrapper = !v3Global.opt.resiliator().empty() && subFileName != "";
+            if (createWrapper) {
+                AstCFile* const filep = createCFile(filenameResiliatorWrapper, /* slow: */ m_slow, /* source: */ true);
+                m_cfilesr.push_back(filep);
+                V3OutCFile* const ofilep
+                    = v3Global.opt.systemC() ? new V3OutScFile{filenameResiliatorWrapper} : new V3OutCFile{filenameResiliatorWrapper};
+                setOutputFile(ofilep, filep);
+
+                putsHeader();
+                puts("// Wrapper created by Resiliator to instantiate");
+                puts(" logging and non-logging versions\n");
+                puts("// of each eval (sub-)function.\n");
+                puts("\n");
+                puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+                for (const string& name : headers)
+                    puts("#include \"" + name + ".h\"\n");
+
+                puts("\n");
+                puts("#define RESILIATOR_INSTRUMENT\n");
+                puts("\n");
+                puts("#undef LOG_READS\n");
+                puts("#undef LOG_WRITE\n");
+                puts("#undef LOG_WRITE_OFFSET\n");
+                puts("\n");
+                puts("#define LOG_READS(expr, ...) FOR_EACH(expr, ##__VA_ARGS__)\n");
+                puts("#define LOG_WRITE(sig, bits, idxs) log_write(sig, #sig, bits, idxs)\n");
+                puts("#define LOG_WRITE_OFFSET(sig, bits, idxs, off) log_write_offset(sig, #sig, bits, idxs, off)\n");
+                puts("\n");
+                puts("#include \"" + V3Os::filenameNonDir(filename) + "\"\n");
+                puts("\n");
+                puts("#undef RESILIATOR_INSTRUMENT\n");
+                puts("\n");
+                puts("#undef LOG_READS\n");
+                puts("#undef LOG_WRITE\n");
+                puts("#undef LOG_WRITE_OFFSET\n");
+                puts("\n");
+                puts("#define LOG_READS(expr, ...) expr\n");
+                puts("#define LOG_WRITE(sig, ...) sig\n");
+                puts("#define LOG_WRITE_OFFSET(sig, ...) sig\n");
+                puts("\n");
+                puts("#include \"" + V3Os::filenameNonDir(filename) + "\"\n");
+
+                delete ofilep;
+            }
+
+            AstCFile* const filep = createCFile(filename, /* slow: */ m_slow, /* source: */ !createWrapper);
             m_cfilesr.push_back(filep);
             V3OutCFile* const ofilep
                 = v3Global.opt.systemC() ? new V3OutScFile{filename} : new V3OutCFile{filename};
@@ -196,9 +244,11 @@ class EmitCImp final : EmitCFunc {
         puts("// DESCRIPTION: Verilator output: Design implementation internals\n");
         puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
 
-        puts("\n");
-        puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
-        for (const string& name : headers) puts("#include \"" + name + ".h\"\n");
+        if (v3Global.opt.resiliator().empty()) {
+            puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+            for (const string& name : headers)
+                puts("#include \"" + name + ".h\"\n");
+        }
 
         emitTextSection(m_modp, VNType::ScImpHdr);
     }

@@ -207,6 +207,8 @@ public:
         const AstNodeCCall* const asamep = VN_DBG_AS(samep, NodeCCall);
         return (funcp() == asamep->funcp() && argTypes() == asamep->argTypes());
     }
+    //bool isEvalSubFunc() const { return m_funcp->isEvalSubFunc(); }
+    bool isEvalSubFunc() const;
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
     bool isPure() override;

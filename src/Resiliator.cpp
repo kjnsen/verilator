@@ -156,8 +156,6 @@ void Resiliator::emitLogLogicHeader()
 R"(
 #include <fstream>
 
-#ifdef RESILIATOR_INSTRUMENT
-
 enum class EvalPhase
 {
     Sequent,
@@ -346,17 +344,10 @@ T& log_write_offset(T& sigref, const char *signame, int numbits,
     ofp->putsNoTracking(
 R"() \
     (expr, ##__VA_ARGS__)
-#define LOG_READS(expr, ...) FOR_EACH(expr, ##__VA_ARGS__)
-#define LOG_WRITE(sig, bits, idxs) log_write(sig, #sig, bits, idxs)
-#define LOG_WRITE_OFFSET(sig, bits, idxs, off) log_write_offset(sig, #sig, bits, idxs, off)
-
-#else // #ifdef RESILIATOR_INSTRUMENT
 
 #define LOG_READS(expr, ...) expr
 #define LOG_WRITE(sig, ...) sig
 #define LOG_WRITE_OFFSET(sig, ...) sig
-
-#endif // RESILIATOR_INSTRUMENT
 )"
     );
 
@@ -381,8 +372,6 @@ void Resiliator::emitLogLogicSource()
     ofp->putsNoTracking(
 R"(
 #include "resiliator_log.h"
-
-#ifdef RESILIATOR_INSTRUMENT
 
 EvalPhase g_eval_phase = EvalPhase::Idle;
 std::string g_symsp_path = "";
@@ -578,8 +567,6 @@ void log_write_impl(const std::string& signame, int numbits,
 {
     log_write_offset_impl(signame, numbits, idxs, 0);
 }
-
-#endif // RESILIATOR_INSTRUMENT
 )"
     );
 
@@ -891,6 +878,45 @@ void Resiliator::emitHashLogic()
     delete ofps.init;
     delete ofps.arrs;
     delete ofps.tmap;
+}
+
+void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth)
+{
+    nodep->isEvalSubFunc(true);
+#if 0
+    for (int i = 0; i < depth; ++i)
+        std::cout << "  ";
+    std::cout << "In " << nodep->name() << ":" << std::endl;
+#endif
+    nodep->foreach([&](AstNodeCCall* callp) {
+#if 0
+        for (int i = 0; i < depth; ++i)
+            std::cout << "  ";
+        std::cout << "Calling " << callp->funcp()->name() << std::endl;
+#endif
+        markEvalFuncsRecurse(callp->funcp(), depth + 1);
+    });
+}
+
+void Resiliator::markEvalFunctions()
+{
+    v3Global.rootp()->foreach([](AstCFunc* funcp) {
+        const std::string& fname = funcp->name();
+        if (fname == "_eval" ||
+            fname == "_eval_static" ||
+            fname == "_eval_initial" ||
+            fname == "_eval_settle" ||
+            fname == "_eval_final" ||
+            fname == "_eval_debug_assertions"
+        ) {
+            markEvalFuncsRecurse(funcp, 0);
+        }
+    });
+#if 0
+    v3Global.rootp()->foreach([](AstCFunc* funcp) {
+        std::cout << "Func " << funcp->name() << ": " << funcp->isEvalSubFunc() << std::endl;
+    });
+#endif
 }
 
 void Resiliator::emitLogLogic()

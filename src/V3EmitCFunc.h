@@ -59,7 +59,18 @@ class EmitCLazyDecls final : public VNVisitorConst {
         // Already declared manually
         if (m_emittedManually.count(funcp->nameProtect())) return;
         // Needs lazy declaration, emit one
-        m_emitter.emitCFuncDecl(funcp, EmitCParentModule::get(funcp), funcp->dpiImportPrototype());
+        if (funcp->isEvalSubFunc()) {
+            m_emitter.puts("#ifdef RESILIATOR_INSTRUMENT\n");
+            const string oldName = funcp->name();
+            funcp->name(oldName + "_log");
+            m_emitter.emitCFuncDecl(funcp, EmitCParentModule::get(funcp), funcp->dpiImportPrototype());
+            funcp->name(oldName);
+            m_emitter.puts("#else\n");
+            m_emitter.emitCFuncDecl(funcp, EmitCParentModule::get(funcp), funcp->dpiImportPrototype());
+            m_emitter.puts("#endif\n");
+        } else {
+            m_emitter.emitCFuncDecl(funcp, EmitCParentModule::get(funcp), funcp->dpiImportPrototype());
+        }
         m_needsBlankLine = true;
     }
 
@@ -501,6 +512,7 @@ public:
 #if PRINT_CALLS
         puts("visitASTCFUNC ");
 #endif
+        bool isLogFunc = nodep->isEvalSubFunc();
         if (nodep->emptyBody() && !nodep->isLoose()) return;
         VL_RESTORER(m_useSelfForThis);
         VL_RESTORER(m_cfuncp);
@@ -515,8 +527,23 @@ public:
         puts("\n");
         m_lazyDecls.emit(nodep);
         if (nodep->ifdef() != "") putns(nodep, "#ifdef " + nodep->ifdef() + "\n");
+        if (isLogFunc) {
+            puts("#ifdef RESILIATOR_INSTRUMENT\n");
+            const string oldName = nodep->name();
+            nodep->name(oldName + "_log");
+            if (nodep->isInline()) putns(nodep, "VL_INLINE_OPT ");
+            emitCFuncHeader(nodep, m_modp, /* withScope: */ true);
+            nodep->name(oldName);
+            puts("\n#else\n");
+        } else if (!v3Global.opt.resiliator().empty()) {
+            // Avoid redefinition for non-logging funcs
+            puts("#ifndef RESILIATOR_INSTRUMENT\n");
+        }
         if (nodep->isInline()) putns(nodep, "VL_INLINE_OPT ");
         emitCFuncHeader(nodep, m_modp, /* withScope: */ true);
+        if (isLogFunc) {
+            puts("\n#endif");
+        }
 
         if (nodep->isConstructor()) {
             const AstClass* const classp = VN_CAST(nodep->scopep()->modp(), Class);
@@ -525,10 +552,10 @@ public:
                 putConstructorSubinit(classp, nodep);
             }
         }
-        puts(" {\n");
+        puts("\n{\n");
 
         bool putIdle = false;
-        if (!v3Global.opt.resiliator().empty()) {
+        if (isLogFunc && !v3Global.opt.resiliator().empty()) {
             puts("#ifdef RESILIATOR_INSTRUMENT\n");
 
             std::string nodeName = nodep->nameProtect();
@@ -639,7 +666,7 @@ public:
             iterateAndNextConstNull(nodep->finalsp());
         }
 
-        if (!v3Global.opt.resiliator().empty()) {
+        if (isLogFunc && !v3Global.opt.resiliator().empty()) {
             puts("#ifdef RESILIATOR_INSTRUMENT\n");
             if (putIdle)
                 puts("g_eval_phase = EvalPhase::Idle;\n");
@@ -650,6 +677,9 @@ public:
         m_usevlSelfRef = false;
 
         puts("}\n");
+        if (!isLogFunc && !v3Global.opt.resiliator().empty()) {
+            puts("#endif\n");
+        }
         if (nodep->ifdef() != "") puts("#endif  // " + nodep->ifdef() + "\n");
     }
 
@@ -889,8 +919,40 @@ public:
 #if PRINT_CALLS
         puts("visitASTCCALL ");
 #endif
-        const AstCFunc* const funcp = nodep->funcp();
+        AstCFunc* const funcp = nodep->funcp();
         const AstNodeModule* const funcModp = EmitCParentModule::get(funcp);
+        bool isLogFunc = funcp->isEvalSubFunc();
+        const string oldName = funcp->name();
+        if (isLogFunc) {
+            puts("\n#ifdef RESILIATOR_INSTRUMENT\n");
+            funcp->name(oldName + "_log");
+
+            putnbs(nodep, "");
+            if (funcp->dpiImportPrototype()) {
+                // Calling DPI import
+                putns(nodep, funcp->name());
+            } else if (funcp->isProperMethod() && funcp->isStatic()) {
+                // Call static method via the containing class
+                putns(funcModp, EmitCUtil::prefixNameProtect(funcModp) + "::");
+                putns(nodep, funcp->nameProtect());
+            } else if (nodep->superReference()) {
+                // Calling superclass method
+                putns(funcModp, EmitCUtil::prefixNameProtect(funcModp) + "::");
+                putns(nodep, funcp->nameProtect());
+            } else if (funcp->isLoose()) {
+                // Calling loose method
+                putns(nodep, funcNameProtect(funcp));
+            } else {
+                // Calling regular method/function
+                if (!nodep->selfPointer().isEmpty()) {
+                    emitDereference(nodep, nodep->selfPointerProtect(m_useSelfForThis));
+                }
+                putns(nodep, funcp->nameProtect());
+            }
+
+            funcp->name(oldName);
+            puts("\n#else\n");
+        }
         putnbs(nodep, "");
         if (funcp->dpiImportPrototype()) {
             // Calling DPI import
@@ -913,17 +975,39 @@ public:
             }
             putns(nodep, funcp->nameProtect());
         }
+        if (isLogFunc) {
+            puts("\n#endif\n");
+        }
         emitCCallArgs(nodep, nodep->selfPointerProtect(m_useSelfForThis), m_cfuncp->needProcess());
     }
     void visit(AstCMethodCall* nodep) override {
 #if PRINT_CALLS
         puts("visitASTCMETHODCALL ");
 #endif
-        const AstCFunc* const funcp = nodep->funcp();
+        AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(!funcp->isLoose(), nodep, "Loose method called via AstCMethodCall");
+        bool isLogFunc = funcp->isEvalSubFunc();
+        const string oldName = funcp->name();
+        if (isLogFunc) {
+            puts("\n#ifdef RESILIATOR_INSTRUMENT\n");
+            funcp->name(oldName + "_log");
+
+            iterateConst(nodep->fromp());
+            putnbs(nodep, "->");
+            putns(funcp, funcp->nameProtect());
+
+            funcp->name(oldName);
+            puts("\n#else\n");
+        }
+
         iterateConst(nodep->fromp());
         putnbs(nodep, "->");
         putns(funcp, funcp->nameProtect());
+
+        if (isLogFunc) {
+            puts("\n#endif\n");
+        }
+
         emitCCallArgs(nodep, "", m_cfuncp->needProcess());
     }
     void visit(AstCAwait* nodep) override {
@@ -1997,10 +2081,23 @@ public:
         puts("visitASTADDROFCFUNC ");
 #endif
         // Note: Can be thought to handle more, but this is all that is needed right now
-        const AstCFunc* const funcp = nodep->funcp();
+        AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(funcp->isLoose(), nodep, "Cannot take address of non-loose method");
-        putns(nodep, "&");
-        puts(funcNameProtect(funcp));
+        if (funcp->isEvalSubFunc()) {
+            puts("\n#ifdef RESILIATOR_INSTRUMENT\n");
+            putns(nodep, "&");
+            const string oldName = funcp->name();
+            funcp->name(oldName + "_log");
+            puts(funcNameProtect(funcp));
+            funcp->name(oldName);
+            puts("\n#else\n");
+            putns(nodep, "&");
+            puts(funcNameProtect(funcp));
+            puts("\n#endif\n");
+        } else {
+            putns(nodep, "&");
+            puts(funcNameProtect(funcp));
+        }
     }
     void visit(AstConst* nodep) override {
 #if PRINT_CALLS

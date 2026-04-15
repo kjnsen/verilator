@@ -216,9 +216,6 @@ class EmitCModel final : public EmitCFunc {
         }
         ofp()->putsPrivate(false);  // public:
         puts("void final();\n");
-        if (!v3Global.opt.resiliator().empty()) {
-            puts("void final_log();\n");
-        }
 
         puts("/// Are there scheduled events to handle?\n");
         puts("bool eventsPending();\n");
@@ -409,12 +406,6 @@ class EmitCModel final : public EmitCFunc {
         // Forward declarations of equivalent functions with logging for Resiliator
         if (!v3Global.opt.resiliator().empty()) {
             puts("\n");
-            puts("#ifdef VL_DEBUG\n");
-            puts("void " + topModNameProtected + "__" + protect("_eval_debug_assertions_log") + selfDecl
-                 + ";\n");
-            puts("#endif  // VL_DEBUG\n");
-            puts("void " + topModNameProtected + "__" + protect("_eval_static_log") + selfDecl + ";\n");
-            puts("void " + topModNameProtected + "__" + protect("_eval_initial_log") + selfDecl + ";\n");
             puts("void " + topModNameProtected + "__" + protect("_eval_settle_log") + selfDecl + ";\n");
             puts("void " + topModNameProtected + "__" + protect("_eval_log") + selfDecl + ";\n");
         }
@@ -495,7 +486,7 @@ class EmitCModel final : public EmitCFunc {
 
             puts("#ifdef VL_DEBUG\n");
             putsDecoration(nullptr, "// Debug assertions\n");
-            puts(topModNameProtected + "__" + protect("_eval_debug_assertions_log")
+            puts(topModNameProtected + "__" + protect("_eval_debug_assertions")
                  + "(&(vlSymsp->TOP));\n");
             puts("#endif  // VL_DEBUG\n");
 
@@ -507,8 +498,8 @@ class EmitCModel final : public EmitCFunc {
             puts("if (VL_UNLIKELY(!vlSymsp->__Vm_didInit)) {\n");
             puts("vlSymsp->__Vm_didInit = true;\n");
             puts("VL_DEBUG_IF(VL_DBG_MSGF(\"+ Initial\\n\"););\n");
-            puts(topModNameProtected + "__" + protect("_eval_static_log") + "(&(vlSymsp->TOP));\n");
-            puts(topModNameProtected + "__" + protect("_eval_initial_log") + "(&(vlSymsp->TOP));\n");
+            puts(topModNameProtected + "__" + protect("_eval_static") + "(&(vlSymsp->TOP));\n");
+            puts(topModNameProtected + "__" + protect("_eval_initial") + "(&(vlSymsp->TOP));\n");
             puts(topModNameProtected + "__" + protect("_eval_settle_log") + "(&(vlSymsp->TOP));\n");
             puts("}\n");
 
@@ -581,17 +572,6 @@ class EmitCModel final : public EmitCFunc {
         puts("\nVL_ATTR_COLD void " + EmitCUtil::topClassName() + "::final() {\n");
         puts(/**/ topModNameProtected + "__" + protect("_eval_final") + "(&(vlSymsp->TOP));\n");
         puts("}\n");
-
-        // Same for Resiliator
-        if (!v3Global.opt.resiliator().empty()) {
-            puts("\n");
-            putns(modp,
-                  "void " + topModNameProtected + "__" + protect("_eval_final_log") + selfDecl + ";\n");
-            // ::final_log
-            puts("\nVL_ATTR_COLD void " + EmitCUtil::topClassName() + "::final_log() {\n");
-            puts(/**/ topModNameProtected + "__" + protect("_eval_final_log") + "(&(vlSymsp->TOP));\n");
-            puts("}\n");
-        }
 
         putSectionDelimiter("Implementations of abstract methods from VerilatedModel\n");
         putns(modp, "const char* " + EmitCUtil::topClassName()

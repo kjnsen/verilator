@@ -592,7 +592,7 @@ uint64_t Resiliator::randUniqueU64()
 // dimensions: pair of iteration variable names and dimensions
 string Resiliator::emitBasicHashLine(
     const std::string& varNameProtected, const std::string& suffix,
-    std::vector<std::pair<std::string, int>> dimensions, Ofps& ofps,
+    std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps,
     bool isResiliatorTarget)
 {
     static int hashArrCount = 0;
@@ -665,7 +665,7 @@ string Resiliator::emitBasicHashLine(
 string Resiliator::emitVarHashRecurse(
     const AstVar* varp, const std::string& varNameProtected,
     AstNodeDType* dtypep, int depth, const std::string& suffix,
-    std::vector<std::pair<std::string, int>> dimensions, Ofps& ofps)
+    std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps)
 {
     dtypep = dtypep->skipRefp();
     AstBasicDType* const basicp = dtypep->basicp();
@@ -728,7 +728,7 @@ string Resiliator::emitVarHashRecurse(
 
 #if 0
 void Resiliator::walkModules(
-    AstNodeModule* curModp, const std::string& curPath, Ofps& ofps)
+    AstNodeModule* curModp, const std::string& curPath, HashOfps& ofps)
 {
     curModp->foreach([&](AstCell* cellp) {
         if (AstNodeModule* childModp = cellp->modp()) {
@@ -751,22 +751,17 @@ void Resiliator::walkModules(
 
 void Resiliator::emitHashLogic()
 {
-    Ofps ofps;
+    HashOfps ofps;
 
-    // Create and register resiliator_hash.h
+    // Create resiliator_hash.h
     std::string filename = v3Global.opt.makeDir() + "/resiliator_hash.h";
     ofps.h = new V3OutCFile(filename);
-
-    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
-    cfilep->source(true);
-    cfilep->support(true);
-    v3Global.rootp()->addFilesp(cfilep);
 
     // Create and register resiliator_hash.cpp
     filename = v3Global.opt.makeDir() + "/resiliator_hash.cpp";
     ofps.cpp = new V3OutCFile(filename);
 
-    cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
+    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
     cfilep->source(true);
     cfilep->support(true);
     v3Global.rootp()->addFilesp(cfilep);
@@ -880,8 +875,161 @@ void Resiliator::emitHashLogic()
     delete ofps.tmap;
 }
 
-void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth)
+int Resiliator::emitFFRecurse(
+    const AstVar* varp, const std::string& curStr,
+    AstNodeDType* dtypep, V3OutCFile* ofp)
 {
+    dtypep = dtypep->skipRefp();
+    AstBasicDType* const basicp = dtypep->basicp();
+    if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+        int num_flops = 0;
+        for (int i = 0; i < adtypep->elementsConst(); ++i) {
+            num_flops += emitFFRecurse(varp, curStr + "[" + cvtToStr(i) + "]",
+                                       adtypep->subDTypep(), ofp);
+        }
+        return num_flops;
+    } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
+        int num_flops = 0;
+        const auto* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
+        for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
+             itemp = VN_AS(itemp->nextp(), MemberDType)) {
+            num_flops += emitFFRecurse(varp,
+                curStr + "." + itemp->nameProtect(), itemp->dtypep(), ofp);
+        }
+        return num_flops;
+    } else if (basicp &&
+                (basicp->keyword() == VBasicDTypeKwd::STRING ||
+                 basicp->isForkSync() ||
+                 basicp->isProcessRef() ||
+                 basicp->isDelayScheduler() ||
+                 basicp->isTriggerScheduler() ||
+                 basicp->isDynamicTriggerScheduler() ||
+                 basicp->isRandomGenerator() ||
+                 basicp->isStdRandomGenerator())) {
+        return 0;
+    } else if (basicp) {
+        if (dtypep->isWide()) {
+            for (int i = 0; i < dtypep->widthMin(); ++i) {
+                int word = i / 32;
+                int bit = i % 32;
+                ofp->puts(curStr);
+                ofp->puts("[" + cvtToStr(word) + "]");
+                ofp->puts("," + cvtToStr(bit) + "),\n");
+            }
+        } else {
+            for (int i = 0; i < dtypep->widthMin(); ++i) {
+                ofp->puts(curStr);
+                ofp->puts("," + cvtToStr(i) + "),\n");
+            }
+        }
+        return dtypep->widthMin();
+    } else {  // LCOV_EXCL_BR_LINE
+        v3fatalSrc("Unknown node type in FlipFlop generator: " << varp->prettyTypeName());
+    }
+    return 0;
+}
+
+void Resiliator::emitFlops()
+{
+    // Create resiliator_flops.h
+    const std::string filename = v3Global.opt.makeDir() + "/resiliator_flops.h";
+    V3OutCFile* ofp = new V3OutCFile(filename);
+
+    ofp->putsHeader();
+    ofp->putsGuard();
+
+    ofp->putsNoTracking(
+R"(
+class FlipFlop {
+  public:
+    uint64_t *addr;
+    uint8_t bit_index; // in range 0-63
+
+    FlipFlop(void *addr, uint8_t bit_index) {
+      this->addr = (uint64_t *)addr;
+      this->bit_index = bit_index;
+    }
+
+    void flip() {
+      *addr = *addr ^ (1ULL << this->bit_index);
+    }
+
+    uint64_t unflip_for_hash(uint64_t hash) {
+      uint64_t unflipped_val = *addr ^ (1ULL << this->bit_index);
+      return hash + (unflipped_val - *addr) * g_ff_key_map[addr];
+    }
+
+    int get() {
+      return !!(*addr & (1ULL << this->bit_index));
+    }
+};
+
+std::vector<FlipFlop> get_flops(TOP_SYMS_TYPE *s)
+{
+  std::vector<FlipFlop> flops = {
+)");
+
+    int num_flops = 0;
+
+    // Each AstScope is an instance of a module
+    v3Global.rootp()->foreach([&](AstScope* scopep) {
+        AstNodeModule* modp = scopep->modp();
+        UASSERT_OBJ(modp, scopep, "AstScope node should have associated module");
+
+        modp->foreach([&](AstVar* varp) {
+            if (!varp->isResiliatorTarget())
+                return;
+
+            std::string varNameProtect =
+                "s->" + VIdProtect::protectIf(scopep->nameDotless(),
+                scopep->protect()) + "." + varp->nameProtect();
+            std::string curStr = "FlipFlop(&" + varNameProtect;
+
+            num_flops += emitFFRecurse(varp, curStr, varp->dtypep(), ofp);
+        });
+    });
+
+    ofp->putsNoTracking(
+R"(  };
+  return flops;
+}
+
+#define NUM_FLOPS )");
+    ofp->puts(cvtToStr(num_flops));
+
+    ofp->putsEndGuard();
+
+    delete ofp;
+}
+
+void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlow)
+{
+    if (nodep->isTrace() ||
+        (nodep->slow() && !ignoreSlow) ||
+        nodep->isConstructor() ||
+        nodep->isDestructor() ||
+        nodep->dpiPure() ||
+        nodep->dpiContext() ||
+        nodep->dpiExportDispatcher() ||
+        nodep->dpiExportImpl() ||
+        nodep->dpiImportPrototype() ||
+        nodep->dpiImportWrapper()
+    ) {
+        std::cout << "Excluding " << nodep->name() << " because ";
+        std::cout << nodep->isTrace() << "tr ";
+        std::cout << nodep->slow() << "sl ";
+        std::cout << nodep->isConstructor() << "co ";
+        std::cout << nodep->isDestructor() << "de ";
+        std::cout << nodep->dpiPure() << "pu ";
+        std::cout << nodep->dpiContext() << "ctx ";
+        std::cout << nodep->dpiExportDispatcher() << "xd ";
+        std::cout << nodep->dpiExportImpl() << "xi ";
+        std::cout << nodep->dpiImportPrototype() << "ip ";
+        std::cout << nodep->dpiImportWrapper() << "iw ";
+        std::cout << std::endl;
+        return;
+    }
+
     nodep->isEvalSubFunc(true);
 #if 0
     for (int i = 0; i < depth; ++i)
@@ -894,7 +1042,7 @@ void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth)
             std::cout << "  ";
         std::cout << "Calling " << callp->funcp()->name() << std::endl;
 #endif
-        markEvalFuncsRecurse(callp->funcp(), depth + 1);
+        markEvalFuncsRecurse(callp->funcp(), depth + 1, ignoreSlow);
     });
 }
 
@@ -902,15 +1050,10 @@ void Resiliator::markEvalFunctions()
 {
     v3Global.rootp()->foreach([](AstCFunc* funcp) {
         const std::string& fname = funcp->name();
-        if (fname == "_eval" ||
-            fname == "_eval_static" ||
-            fname == "_eval_initial" ||
-            fname == "_eval_settle" ||
-            fname == "_eval_final" ||
-            fname == "_eval_debug_assertions"
-        ) {
-            markEvalFuncsRecurse(funcp, 0);
-        }
+        if (fname == "_eval")
+            markEvalFuncsRecurse(funcp, 0, /* ignoreSlow */ false);
+        if (fname == "_eval_settle")
+            markEvalFuncsRecurse(funcp, 0, /* ignoreSlow */ true);
     });
 #if 0
     v3Global.rootp()->foreach([](AstCFunc* funcp) {

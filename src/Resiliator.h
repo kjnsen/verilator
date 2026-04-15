@@ -17,7 +17,7 @@ namespace Resiliator {
     void emitLogLogicHeader();
     void emitLogLogicSource();
 
-    struct Ofps {
+    struct HashOfps {
         V3OutCFile* h;       // resiliator_hash.h
         V3OutCFile* cpp;     // resiliator_hash.cpp
         V3OutCFile* init;    // resiliator_hash_init.cpp
@@ -31,19 +31,23 @@ namespace Resiliator {
     uint64_t randUniqueU64();
     std::string emitBasicHashLine(
         const std::string& varNameProtected, const std::string& suffix,
-        std::vector<std::pair<std::string, int>> dimensions, Ofps& ofps,
+        std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps,
         bool isResiliatorTarget);
     std::string emitVarHashRecurse(
         const AstVar* varp, const std::string& varNameProtected,
         AstNodeDType* dtypep, int depth, const std::string& suffix,
-        std::vector<std::pair<std::string, int>> dimensions, Ofps& ofps);
+        std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps);
 #if 0
     void walkModules(
-        AstNodeModule* curModp, const std::string& curPath, Ofps& ofps);
+        AstNodeModule* curModp, const std::string& curPath, HashOfps& ofps);
 #endif
 
+    int emitFFRecurse(const AstVar* varp, const std::string& curStr,
+                      AstNodeDType* dtypep, V3OutCFile* ofp);
+    void emitFlops();
+
     void markEvalFunctions();
-    void markEvalFuncsRecurse(AstCFunc* nodep, int depth);
+    void markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlow);
 
     struct SelectorInfo {
         AstNodeDType* dtypep;

@@ -643,9 +643,9 @@ static void process() {
     }
 
     if (!v3Global.opt.resiliator().empty()) {
+        Resiliator::emitFlops();
         Resiliator::emitLogLogic();
         Resiliator::emitHashLogic();
-        Resiliator::emitFlops();
     }
 
     if (!v3Global.opt.lintOnly() && !v3Global.opt.serializeOnly() && !v3Global.opt.dpiHdrOnly()) {

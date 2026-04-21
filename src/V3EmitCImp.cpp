@@ -213,8 +213,8 @@ class EmitCImp final : EmitCFunc {
                 puts("#undef LOG_WRITE_OFFSET\n");
                 puts("\n");
                 puts("#define LOG_READS(expr, ...) FOR_EACH(expr, ##__VA_ARGS__)\n");
-                puts("#define LOG_WRITE(sig, bits, idxs) log_write(sig, #sig, bits, idxs)\n");
-                puts("#define LOG_WRITE_OFFSET(sig, bits, idxs, off) log_write_offset(sig, #sig, bits, idxs, off)\n");
+                puts("#define LOG_WRITE(sig) log_write(sig)\n");
+                puts("#define LOG_WRITE_OFFSET(sig, off, nbits) log_write_offset(sig, off, nbits)\n");
                 puts("\n");
                 puts("#include \"" + V3Os::filenameNonDir(filename) + "\"\n");
                 puts("\n");

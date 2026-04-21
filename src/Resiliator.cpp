@@ -6,6 +6,7 @@
 #include <random>
 
 int Resiliator::maxEmittedTargets = 0;
+int Resiliator::numFlops = 0;
 std::unordered_set<std::string> emittedTargets;
 
 class ResiliatorError : public std::runtime_error {
@@ -152,10 +153,10 @@ void Resiliator::emitLogLogicHeader()
     ofp->putsHeader();
     ofp->putsGuard();
 
+    ofp->puts("\n#define NUM_FLOPS " + cvtToStr(numFlops) + "\n");
+
     ofp->putsNoTracking(
 R"(
-#include <fstream>
-
 enum class EvalPhase
 {
     Sequent,
@@ -164,13 +165,18 @@ enum class EvalPhase
 };
 
 extern EvalPhase g_eval_phase;
-extern uint32_t g_cycle;
+extern uint32_t g_cycle_log;
+#if 0
 extern bool g_log_enabled;
+#endif
 extern bool g_eval_posedge;
+#if 0
 extern std::ofstream g_fd_logging;
 extern std::ofstream g_fd_id2name;
 extern int g_last_cycle;
+#endif
 
+#if 0
 #define READ_MASK        (1 << 0) // Is read access
 #define WRITE_MASK       (1 << 1) // Is write access
 #define WRITE_FIRST_MASK (1 << 2) // If read and write access: Is write first?
@@ -210,24 +216,49 @@ struct AlphanumCmp {
 };
 
 void flush_cycle(uint32_t cycle);
+#endif
 
-void handle_read(const std::string& signame, int bit_index,
-                 std::initializer_list<unsigned int> idxs);
+enum class Access {
+    None,
+    Read,
+    Write,
+};
+
+struct TargetInfo {
+    int first_idx; // Index for flops vector that belongs to bit 0 of this target
+    int nbits; // Number of bits this target has
+};
+
+// One logged eval logs for 2 cycles at most. Need third to retrieve old state.
+// Four so that modulo can be compiled into an AND: x & 0x3.
+#define NUM_TRACKED_CYCS 4
+class RotatingAccessBuffer {
+private:
+    std::array<std::array<Access, NUM_FLOPS>, NUM_TRACKED_CYCS> m_accesses;
+
+public:
+    inline std::array<Access, NUM_FLOPS>& operator[](size_t cycle) {
+        return m_accesses[cycle % NUM_TRACKED_CYCS];
+    }
+};
+
+extern RotatingAccessBuffer g_accesses;
+
+extern std::unordered_map<void *, TargetInfo> g_log_map;
+
+void init_log_map(const )" + EmitCUtil::symClassName() + R"(* s);
+
+void handle_read(int ff_idx);
 
 template <typename T>
-T log_reads_impl(std::function<T()> expr_func,
-                 std::initializer_list<void *> addrs,
-                 std::initializer_list<const char *> names,
-                 std::initializer_list<int> numbits,
-                 std::initializer_list<std::initializer_list<unsigned int>> idxs)
+T log_reads_impl(std::function<T()> expr_func, std::initializer_list<void *> addrs)
 {
     auto real_return = expr_func();
-    if (!g_log_enabled)
-        return real_return;
 
     for (int i = 0; i < addrs.size(); ++i) {
-        int max_bit_index = *(numbits.begin() + i);
-        for (int bit_index = 0; bit_index < max_bit_index; ++bit_index) {
+        TargetInfo& info = g_log_map[*(addrs.begin() + i)];
+
+        for (int bit_index = 0; bit_index < info.nbits; ++bit_index) {
             uint8_t *addr = static_cast<uint8_t *>(*(addrs.begin() + i));
             int byte_offset = bit_index / 8;
             int bit_offset = bit_index % 8;
@@ -239,7 +270,7 @@ T log_reads_impl(std::function<T()> expr_func,
 
             // Check if it had an effect
             if (res != real_return)
-                handle_read(*(names.begin() + i), bit_index, *(idxs.begin() + i));
+                handle_read(info.first_idx + bit_index);
         }
     }
 
@@ -247,47 +278,49 @@ T log_reads_impl(std::function<T()> expr_func,
 }
 
 template <typename T>
-auto log_reads(T expr_lambda,
-               std::initializer_list<void *> addrs,
-               std::initializer_list<const char *> names,
-               std::initializer_list<int> numbits,
-               std::initializer_list<std::initializer_list<unsigned int>> idxs)
+auto log_reads(T expr_lambda, std::initializer_list<void *> addrs)
 {
     using RetType = decltype(expr_lambda());
 
-    return log_reads_impl<RetType>(std::function<RetType()>(expr_lambda),
-                                   addrs, names, numbits, idxs);
+    return log_reads_impl<RetType>(std::function<RetType()>(expr_lambda), addrs);
 }
 
-void log_write_impl(const std::string& signame, int numbits,
-                    std::initializer_list<unsigned int> idxs);
-void log_write_offset_impl(const std::string& signame, int numbits,
-                           std::initializer_list<unsigned int> idxs,
-                           int offset);
+void log_write_impl(uint32_t *addr);
+void log_write_offset_impl(uint32_t *addr, int offset, int numbits);
 
 template <typename T>
-T& log_write(T& sigref, const char *signame, int numbits,
-             std::initializer_list<unsigned int> idxs)
+T& log_write(T& sigref)
 {
-    log_write_impl(signame, numbits, idxs);
+    log_write_impl((uint32_t*)&sigref);
     return sigref;
 }
 
 template <typename T>
-T& log_write_offset(T& sigref, const char *signame, int numbits,
-             std::initializer_list<unsigned int> idxs, int offset)
+T* log_write(T* sigref)
 {
-    log_write_offset_impl(signame, numbits, idxs, offset);
+    log_write_impl((uint32_t*)sigref);
+    return sigref;
+}
+
+template <typename T>
+T& log_write_offset(T& sigref, int offset, int numbits)
+{
+    log_write_offset_impl((uint32_t*)&sigref, offset, numbits);
+    return sigref;
+}
+
+template <typename T>
+T* log_write_offset(T* sigref, int offset, int numbits)
+{
+    log_write_offset_impl((uint32_t*)sigref, offset, numbits);
     return sigref;
 }
 
 #define EXPR_LAMBDA(expr) ([&](){return expr;})
 
-#define LIST(...) {__VA_ARGS__}
-
 // FOREACH macro helpers for logging of reads
 #define FE_0(expr) expr
-#define FE_1(expr, sig, bits, idxs) log_reads(EXPR_LAMBDA(expr), {&sig}, {#sig}, {bits}, {idxs})
+#define FE_1(expr, sig) log_reads(EXPR_LAMBDA(expr), {&sig})
 )"
     );
 
@@ -295,39 +328,28 @@ T& log_write_offset(T& sigref, const char *signame, int numbits,
     for (int i = 2; i <= maxEmittedTargets; ++i) {
         std::string params = "";
         std::string addrs = "";
-        std::string strs = "";
-        std::string bits = "";
-        std::string idxs = "";
 
         for (int j = 0; j < i; ++j) {
             std::string num = cvtToStr(j);
 
-            params += ",s" + num + ",b" + num + ",i" + num;
+            params += ",s" + num;
             addrs += "&s" + num + ",";
-            strs += "#s" + num + ",";
-            bits += "b" + num + ",";
-            idxs += "i" + num + ",";
         }
         ofp->putsNoTracking(
             "#define FE_" + cvtToStr(i) + "(expr" + params + ") "
-            "log_reads(EXPR_LAMBDA(expr), {" + addrs + "}, {" + strs + "}, "
-            "{" + bits + "}, {" + idxs + "})\n"
+            "log_reads(EXPR_LAMBDA(expr), {" + addrs + "})\n"
         );
     }
 
     ofp->putsNoTracking(
         "\n"
-        "#define ERR(expr, ...) []{ static_assert(false, \"FOR_EACH expects "
-            "arguments in triplets (signal, bits, indices) after expr. "
-            "Expression was \"#expr\", \"#__VA_ARGS__); }()\n"
-        "#define GET_MACRO(a0,b0,c0"
+        "#define GET_MACRO(s0"
     );
 
     // Output GET_MACRO content, which counts the arguments.
-    // Counters have the form: ",a<i>,b<i>,c<i>"
+    // Counters have the form: ",s<i>"
     for (int i = 1; i <= maxEmittedTargets; ++i) {
-        std::string si = cvtToStr(i);
-        ofp->putsNoTracking(",a" + si + ",b" + si + ",c" + si);
+        ofp->putsNoTracking(",s" + cvtToStr(i));
     }
 
     ofp->putsNoTracking(
@@ -336,9 +358,9 @@ T& log_write_offset(T& sigref, const char *signame, int numbits,
         "    GET_MACRO(_0,##__VA_ARGS__,"
     );
 
-    // Output content from the GET_MACRO call, with the form: "ERR,ERR,FE_<i>,"
+    // Output content from the GET_MACRO call, with the form: "FE_<i>,"
     for (int i = maxEmittedTargets; i >= 0; --i) {
-        ofp->putsNoTracking("ERR,ERR,FE_" + cvtToStr(i) + ",");
+        ofp->putsNoTracking("FE_" + cvtToStr(i) + ",");
     }
 
     ofp->putsNoTracking(
@@ -374,6 +396,7 @@ R"(
 #include "resiliator_log.h"
 
 EvalPhase g_eval_phase = EvalPhase::Idle;
+#if 0
 std::string g_symsp_path = "";
 
 bool AlphanumCmp::operator()(const std::string& a, const std::string& b) const {
@@ -454,118 +477,49 @@ void flush_cycle(uint32_t cycle)
 // Track for each storage_id -> has it been accessed (and logged) once
 // after the injection window is over
 std::unordered_map<uint32_t, bool> accessed_after_window;
+#endif
 
-void add(std::string& signame, uint32_t index, uint32_t cycle, bool is_read)
+RotatingAccessBuffer g_accesses;
+
+void add(int ff_idx, int cycle, Access acc)
 {
-    std::string full_name = signame + "[" + std::to_string(index) + "]";
-    auto it_id = g_storage_id.find(full_name);
-    uint32_t id;
-
-    // Assign unique ID to signal name, if it is a new signal
-    if (it_id == g_storage_id.end()) {
-        g_storage_id[full_name] = g_storage_id.size();
-        id = g_storage_id[full_name];
-        accessed_after_window[id] = false;
-        g_fd_id2name << id << ":" << full_name << std::endl;
-    } else {
-        id = (*it_id).second;
-    }
-
-    // Only log the first access of each signal
-    // after the injection window is over
-    if (g_last_cycle && cycle > g_last_cycle) {
-        if (accessed_after_window[id])
-            return;
-        else
-            accessed_after_window[id] = true;
-    }
-
-    // Process the access
-    auto& active_cycle = g_active_cycles[cycle];
-    auto it_cycles = active_cycle.find(id);
-    if (it_cycles == active_cycle.end())
-        active_cycle.emplace(id, is_read);
-    else
-        it_cycles->second.update(is_read);
-
-    // Potentially flush the data to the output file
-    if (cycle > highest_cyc_seen) {
-        highest_cyc_seen = cycle;
-
-        while (!g_active_cycles.empty()) {
-            uint32_t oldest_cycle = g_active_cycles.begin()->first;
-
-            // We never step back by 2 cycles, so we can flush older cycles
-            if (oldest_cycle < highest_cyc_seen - 1) {
-                flush_cycle(oldest_cycle);
-            } else {
-                break;
-            }
-        }
+    int cyc_idx = cycle % NUM_TRACKED_CYCS;
+    if (g_accesses[cyc_idx][ff_idx] == Access::None) {
+        g_accesses[cyc_idx][ff_idx] = acc;
     }
 }
 
-std::string prep_name(const std::string& signame,
-                      std::initializer_list<unsigned int> idxs)
+void handle_read(int ff_idx)
 {
-    int open_brackets = 0;
-    std::string result{};
-    auto cur_idx = idxs.begin();
-
-    for (char c : signame) {
-        if (c == ']') {
-            --open_brackets;
-            if (open_brackets == 0)
-                result += std::to_string(*cur_idx++);
-        }
-        if (open_brackets == 0 && !std::isspace(c))
-            result += c;
-        if (c == '[')
-            ++open_brackets;
-    }
-
-    if (signame.compare(0, 10, "vlSelfRef.") == 0) {
-        assert(!g_symsp_path.empty() && "g_symsp_path is empty!\n");
-        result.replace(0, 10, g_symsp_path);
-    } else if (signame.compare(0, 9, "vlSymsp->") == 0)
-        result.replace(0, 9, "s->");
-
-    return result;
-}
-
-void handle_read(const std::string& signame, int bit_index,
-                 std::initializer_list<unsigned int> idxs)
-{
-    std::string name = prep_name(signame, idxs);
-
-    uint32_t cycle = g_cycle;
+    uint32_t cycle = g_cycle_log;
     if (!g_eval_posedge && g_eval_phase == EvalPhase::Comb)
         ++cycle;
 
-    add(name, bit_index, cycle, /* is_read */ true);
+    add(ff_idx, cycle, Access::Read);
 }
 
-void log_write_offset_impl(const std::string& signame, int numbits,
-                           std::initializer_list<unsigned int> idxs,
-                           int offset)
+void log_write_offset_impl(uint32_t *addr, int offset, int numbits)
 {
-    if (!g_log_enabled)
-        return;
-
     assert(g_eval_phase != EvalPhase::Comb &&
            "Written to FF in combinatorial eval phase!\n");
 
-    for (int i = offset; i < offset + numbits; ++i) {
-        std::string name = prep_name(signame, idxs);
-
-        add(name, i, g_cycle, /* is_read */ false);
+    TargetInfo& info = g_log_map[(void *)addr];
+    int start = info.first_idx + offset;
+    int end = start + numbits;
+    for (int i = start; i < end; ++i) {
+        add(i, g_cycle_log, Access::Write);
     }
 }
 
-void log_write_impl(const std::string& signame, int numbits,
-                    std::initializer_list<unsigned int> idxs)
+void log_write_impl(uint32_t *addr)
 {
-    log_write_offset_impl(signame, numbits, idxs, 0);
+    assert(g_eval_phase != EvalPhase::Comb &&
+           "Written to FF in combinatorial eval phase!\n");
+
+    TargetInfo& info = g_log_map[(void *)addr];
+    for (int i = 0; i < info.nbits; ++i) {
+        add(info.first_idx + i, g_cycle_log, Access::Write);
+    }
 }
 )"
     );
@@ -814,7 +768,9 @@ void Resiliator::emitHashLogic()
     ofps.cpp->puts("uint64_t hash = 0;\n");
     ofps.cpp->puts(EmitCUtil::symClassName() + "* symsp = top->rootp->vlSymsp;\n");
 
-    ofps.init->puts("#include \"resiliator_hash.h\"\n\n");
+    ofps.init->puts("#include \"resiliator_hash.h\"\n");
+    ofps.init->puts("#include <fstream>\n");
+    ofps.init->puts("#include <stdexcept>\n\n");
     ofps.init->puts("void init_hash_keys() {\n");
     const string filenameKeysAbs = V3Os::filenameRealPath(filenameKeys);
     ofps.init->puts("std::ifstream file = std::ifstream(\"" + filenameKeysAbs + "\", std::ios::binary);\n");
@@ -875,28 +831,24 @@ void Resiliator::emitHashLogic()
     delete ofps.tmap;
 }
 
-int Resiliator::emitFFRecurse(
+void Resiliator::emitFFRecurse(
     const AstVar* varp, const std::string& curStr,
-    AstNodeDType* dtypep, V3OutCFile* ofp)
+    AstNodeDType* dtypep, int& numFlops, V3OutCFile* ofp, V3OutCFile* ofpMap)
 {
     dtypep = dtypep->skipRefp();
     AstBasicDType* const basicp = dtypep->basicp();
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
-        int num_flops = 0;
         for (int i = 0; i < adtypep->elementsConst(); ++i) {
-            num_flops += emitFFRecurse(varp, curStr + "[" + cvtToStr(i) + "]",
-                                       adtypep->subDTypep(), ofp);
+            emitFFRecurse(varp, curStr + "[" + cvtToStr(i) + "]",
+                                       adtypep->subDTypep(), numFlops, ofp, ofpMap);
         }
-        return num_flops;
     } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
-        int num_flops = 0;
         const auto* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
         for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
              itemp = VN_AS(itemp->nextp(), MemberDType)) {
-            num_flops += emitFFRecurse(varp,
-                curStr + "." + itemp->nameProtect(), itemp->dtypep(), ofp);
+            emitFFRecurse(varp,
+                curStr + "." + itemp->nameProtect(), itemp->dtypep(), numFlops, ofp, ofpMap);
         }
-        return num_flops;
     } else if (basicp &&
                 (basicp->keyword() == VBasicDTypeKwd::STRING ||
                  basicp->isForkSync() ||
@@ -906,27 +858,43 @@ int Resiliator::emitFFRecurse(
                  basicp->isDynamicTriggerScheduler() ||
                  basicp->isRandomGenerator() ||
                  basicp->isStdRandomGenerator())) {
-        return 0;
     } else if (basicp) {
+        int numBits = dtypep->widthMin();
         if (dtypep->isWide()) {
-            for (int i = 0; i < dtypep->widthMin(); ++i) {
-                int word = i / 32;
-                int bit = i % 32;
-                ofp->puts(curStr);
+            int word = 0;
+            int bit = 0;
+            while (bit < numBits) {
+                ofp->puts("FlipFlop(&" + curStr);
                 ofp->puts("[" + cvtToStr(word) + "]");
                 ofp->puts("," + cvtToStr(bit) + "),\n");
+                if (bit < 31) {
+                    ++bit;
+                } else {
+                    bit = 0;
+                    numBits -= 32;
+                    ++word;
+                    ofpMap->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
+                    ofpMap->puts(cvtToStr(numFlops) + ", 32};\n");
+                    numFlops += 32;
+                }
+            }
+            if (bit > 0) {
+                ofpMap->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
+                ofpMap->puts(cvtToStr(numFlops) + ", " + cvtToStr(bit) + "};\n");
+                numFlops += bit;
             }
         } else {
-            for (int i = 0; i < dtypep->widthMin(); ++i) {
-                ofp->puts(curStr);
+            for (int i = 0; i < numBits; ++i) {
+                ofp->puts("FlipFlop(&" + curStr);
                 ofp->puts("," + cvtToStr(i) + "),\n");
             }
+            ofpMap->puts("g_log_map[(void*)&" + curStr + "] = {");
+            ofpMap->puts(cvtToStr(numFlops) + ", " + cvtToStr(numBits) + "};\n");
+            numFlops += numBits;
         }
-        return dtypep->widthMin();
     } else {  // LCOV_EXCL_BR_LINE
         v3fatalSrc("Unknown node type in FlipFlop generator: " << varp->prettyTypeName());
     }
-    return 0;
 }
 
 void Resiliator::emitFlops()
@@ -940,6 +908,8 @@ void Resiliator::emitFlops()
 
     ofp->putsNoTracking(
 R"(
+extern std::unordered_map<uint64_t*, uint64_t> g_ff_key_map;
+
 class FlipFlop {
   public:
     uint64_t *addr;
@@ -964,12 +934,23 @@ class FlipFlop {
     }
 };
 
-std::vector<FlipFlop> get_flops(TOP_SYMS_TYPE *s)
+std::vector<FlipFlop> get_flops()" + EmitCUtil::symClassName() + R"(*s)
 {
   std::vector<FlipFlop> flops = {
 )");
 
-    int num_flops = 0;
+    // Create and register resiliator_log_map.cpp
+    const std::string filenameMap = v3Global.opt.makeDir() + "/resiliator_log_map.cpp";
+    V3OutCFile* ofpMap = new V3OutCFile(filenameMap);
+
+    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filenameMap);
+    cfilep->source(true);
+    cfilep->support(true);
+    v3Global.rootp()->addFilesp(cfilep);
+
+    ofpMap->puts("#include \"resiliator_log.h\"\n\n");
+    ofpMap->puts("std::unordered_map<void *, TargetInfo> g_log_map;\n\n");
+    ofpMap->puts("void init_log_map(const " + EmitCUtil::symClassName() + "* s) {\n");
 
     // Each AstScope is an instance of a module
     v3Global.rootp()->foreach([&](AstScope* scopep) {
@@ -983,9 +964,8 @@ std::vector<FlipFlop> get_flops(TOP_SYMS_TYPE *s)
             std::string varNameProtect =
                 "s->" + VIdProtect::protectIf(scopep->nameDotless(),
                 scopep->protect()) + "." + varp->nameProtect();
-            std::string curStr = "FlipFlop(&" + varNameProtect;
 
-            num_flops += emitFFRecurse(varp, curStr, varp->dtypep(), ofp);
+            emitFFRecurse(varp, varNameProtect, varp->dtypep(), numFlops, ofp, ofpMap);
         });
     });
 
@@ -993,13 +973,17 @@ std::vector<FlipFlop> get_flops(TOP_SYMS_TYPE *s)
 R"(  };
   return flops;
 }
+)");
 
-#define NUM_FLOPS )");
-    ofp->puts(cvtToStr(num_flops));
+//#define NUM_FLOPS )");
+    //ofp->puts(cvtToStr(numFlops));
 
     ofp->putsEndGuard();
 
+    ofpMap->puts("}\n");
+
     delete ofp;
+    delete ofpMap;
 }
 
 void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlow)

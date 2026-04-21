@@ -336,8 +336,11 @@ public:
     // The Targets include indexing and member accesses
     // Example: target[0].__PVT__a[1] emits
     // ", target[0].__PVT__a[1], 4, std::vector<unsigned int>({0,1})"
+#if 0
     void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets,
                      bool calledByWrite=false, int nbits=-1) {
+#endif
+    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets) {
         std::unordered_set<AstNode*> uniqueTargets;
 
         for (auto& targetPair : targets) {
@@ -345,7 +348,9 @@ public:
             Resiliator::SelectorInfo& info = targetPair.second;
 
             // Filter duplicates, don't count write targets
+#if 0
             if (!calledByWrite) {
+#endif
                 bool duplicate = false;
                 for (AstNode* seenBeforeNode : uniqueTargets) {
                     if (target->sameTree(seenBeforeNode)) {
@@ -362,8 +367,11 @@ public:
                 // Emit the target (including selectors)
                 // visit; can't call visit directly as it would always call visit(AstNode*)
                 target->accept(*this);
+#if 0
             }
+#endif
 
+#if 0
             // Emit number of bits
             puts(", ");
             int width = info.dtypep->widthMin();
@@ -405,6 +413,7 @@ public:
             // The indices in writes targets were logged already, so we can stop here
             if (calledByWrite)
                 return;
+#endif
         }
         int numTargets = uniqueTargets.size();
         if (numTargets > Resiliator::maxEmittedTargets)
@@ -470,13 +479,17 @@ public:
             std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.targetsWithSelectors();
 
             // We already logged the reads, so by passing true, we only emit the write target
+#if 0
             emitTargets(targets, /* calledByWrite */ true, nbits);
+#endif
             if (useWithOffset) {
                 puts(", ");
                 if (offset)
                     offset->accept(*this);
                 else
                     puts("0");
+                puts(", ");
+                puts(cvtToStr(nbits));
             }
             puts(")");
         }
@@ -556,20 +569,24 @@ public:
 
         bool putIdle = false;
         if (isLogFunc && !v3Global.opt.resiliator().empty()) {
-            puts("#ifdef RESILIATOR_INSTRUMENT\n");
-
             std::string nodeName = nodep->nameProtect();
 
             // Distinguish between the FF-writing phase and
             // the combinatorial signal writing phase
+            std::string phaseStr;
             if (nodeName.find("nba_sequent") != std::string::npos) {
-                puts("g_eval_phase = EvalPhase::Sequent;\n");
-                putIdle = true;
+                phaseStr += "g_eval_phase = EvalPhase::Sequent;\n";
             } else if (nodeName.find("nba_comb") != std::string::npos) {
-                puts("g_eval_phase = EvalPhase::Comb;\n");
+                phaseStr += "g_eval_phase = EvalPhase::Comb;\n";
+            }
+            if (!phaseStr.empty()) {
+                puts("#ifdef RESILIATOR_INSTRUMENT\n");
+                puts(phaseStr);
+                puts("#endif\n");
                 putIdle = true;
             }
 
+#if 0
             // g_symsp_path should contain an access path rooted at vlSymsp (s)
             // that is equivalent to vlSelfRef in this emitted function
             puts("g_symsp_path = \"s->");
@@ -593,8 +610,7 @@ public:
                 puts("TOP");
             }
             puts(".\";\n");
-
-            puts("#endif\n");
+#endif
         }
 
         // "+" in the debug indicates a print from the model
@@ -666,11 +682,12 @@ public:
             iterateAndNextConstNull(nodep->finalsp());
         }
 
-        if (isLogFunc && !v3Global.opt.resiliator().empty()) {
+        if (putIdle) {
             puts("#ifdef RESILIATOR_INSTRUMENT\n");
-            if (putIdle)
-                puts("g_eval_phase = EvalPhase::Idle;\n");
+            puts("g_eval_phase = EvalPhase::Idle;\n");
+#if 0
             puts("g_symsp_path = \"\";\n");
+#endif
             puts("#endif\n");
         }
 

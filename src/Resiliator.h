@@ -11,6 +11,9 @@ namespace Resiliator {
     // Set to correct value in V3EmitCFunc.h
     extern int maxEmittedTargets;
 
+    // Number of Flip-flops that are targets for the FI campaign
+    extern int numFlops;
+
     // Called after the LOG_READS/LOG_WRITEs were emitted; uses maxEmittedTargets
     void emitLogLogic();
     // Helpers
@@ -42,8 +45,8 @@ namespace Resiliator {
         AstNodeModule* curModp, const std::string& curPath, HashOfps& ofps);
 #endif
 
-    int emitFFRecurse(const AstVar* varp, const std::string& curStr,
-                      AstNodeDType* dtypep, V3OutCFile* ofp);
+    void emitFFRecurse(const AstVar* varp, const std::string& curStr,
+                      AstNodeDType* dtypep, int& numFlops, V3OutCFile* ofp, V3OutCFile* ofpMap);
     void emitFlops();
 
     void markEvalFunctions();

@@ -1054,7 +1054,6 @@ class DelayedVisitor final : public VNVisitor {
             if (!resiliator_opt.empty()) {
                 vscp->varp()->isNbaTarget(true);
                 if (vscp->prettyName().compare(0, resiliator_opt.length(), resiliator_opt) == 0) {
-                    std::cout << "OPTION " << resiliator_opt << vscp->prettyName() << std::endl;
                     vscp->varp()->isResiliatorTarget(true);
                     potentialResiliatorTargets.insert(vscp->varp()->name());
                 }
@@ -1063,44 +1062,36 @@ class DelayedVisitor final : public VNVisitor {
             // Run 'convert' step
             switch (vscpInfo.m_scheme) {
             case Scheme::Undecided: {  // LCOV_EXCL_START
-                //std::cout << "Undecided: " << vscp->name() << std::endl;
                 UASSERT_OBJ(false, vscp, "Unreachable");
                 break;
             }  // LCOV_EXCL_STOP
             case Scheme::UnsupportedCompoundArrayInLoop: {
-                //std::cout << "UnsupportedCompoundArrayInLoop: " << vscp->name() << std::endl;
                 // TODO: make this an E_UNSUPPORTED...
                 nbap->v3warn(BLKLOOPINIT, "Unsupported: Non-blocking assignment to array with "
                                           "compound element type inside loop");
                 break;
             }
             case Scheme::ShadowVar: {
-                //std::cout << "ShadowVar: " << vscp->name() << std::endl;
                 convertSchemeShadowVar(nbap, vscp, vscpInfo);
                 break;
             }
             case Scheme::ShadowVarMasked: {
-                //std::cout << "ShadowVarMasked: " << vscp->name() << std::endl;
                 convertSchemeShadowVarMasked(nbap, vscp, vscpInfo);
                 break;
             }
             case Scheme::FlagShared: {
-                //std::cout << "FlagShared: " << vscp->name() << std::endl;
                 convertSchemeFlagShared(nbap, vscp, vscpInfo);
                 break;
             }
             case Scheme::FlagUnique: {
-                //std::cout << "FlagUnique: " << vscp->name() << std::endl;
                 convertSchemeFlagUnique(nbap, vscp, vscpInfo);
                 break;
             }
             case Scheme::ValueQueueWhole: {
-                //std::cout << "ValueQueueWhole: " << vscp->name() << std::endl;
                 convertSchemeValueQueue(nbap, vscp, vscpInfo, /* partial: */ false);
                 break;
             }
             case Scheme::ValueQueuePartial:
-                //std::cout << "ValueQueuePartial: " << vscp->name() << std::endl;
                 convertSchemeValueQueue(nbap, vscp, vscpInfo, /* partial: */ true);
                 break;
             }

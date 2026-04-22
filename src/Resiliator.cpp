@@ -166,57 +166,7 @@ enum class EvalPhase
 
 extern EvalPhase g_eval_phase;
 extern uint32_t g_cycle_log;
-#if 0
-extern bool g_log_enabled;
-#endif
 extern bool g_eval_posedge;
-#if 0
-extern std::ofstream g_fd_logging;
-extern std::ofstream g_fd_id2name;
-extern int g_last_cycle;
-#endif
-
-#if 0
-#define READ_MASK        (1 << 0) // Is read access
-#define WRITE_MASK       (1 << 1) // Is write access
-#define WRITE_FIRST_MASK (1 << 2) // If read and write access: Is write first?
-
-struct status_rw {
-    uint8_t status;
-
-    status_rw(bool is_read) {
-        if (is_read)
-            status = READ_MASK;
-        else
-            status = WRITE_MASK;
-    }
-
-    void update(bool is_read) {
-        if ((status & READ_MASK) && (status & WRITE_MASK))
-            return;
-        if (is_read) {
-            if (!(status & READ_MASK))
-                status |= READ_MASK | WRITE_FIRST_MASK;
-        } else {
-            if (!(status & WRITE_MASK))
-                status |= WRITE_MASK;
-        }
-    }
-};
-
-// Cycle -> [sigid -> Read/Write status flags]
-extern std::map<uint32_t, std::unordered_map<uint32_t, status_rw>> g_active_cycles;
-// signame -> storage_id (id in output file) and bit index
-extern std::unordered_map<std::string, uint32_t> g_storage_id;
-
-extern std::string g_symsp_path;
-
-struct AlphanumCmp {
-    bool operator()(const std::string& a, const std::string& b) const;
-};
-
-void flush_cycle(uint32_t cycle);
-#endif
 
 enum class Access {
     None,
@@ -232,6 +182,7 @@ struct TargetInfo {
 // One logged eval logs for 2 cycles at most. Need third to retrieve old state.
 // Four so that modulo can be compiled into an AND: x & 0x3.
 #define NUM_TRACKED_CYCS 4
+
 class RotatingAccessBuffer {
 private:
     std::array<std::array<Access, NUM_FLOPS>, NUM_TRACKED_CYCS> m_accesses;
@@ -396,88 +347,6 @@ R"(
 #include "resiliator_log.h"
 
 EvalPhase g_eval_phase = EvalPhase::Idle;
-#if 0
-std::string g_symsp_path = "";
-
-bool AlphanumCmp::operator()(const std::string& a, const std::string& b) const {
-    size_t i = 0, j = 0;
-
-    while (i < a.size() && j < b.size()) {
-        // If both characters are digits
-        if (std::isdigit(a[i]) && std::isdigit(b[j])) {
-            // Parse number from a
-            uint64_t val_a = 0;
-            size_t start_a = i;
-            while (i < a.size() && std::isdigit(a[i])) {
-                val_a = val_a * 10 + (a[i] - '0');
-                ++i;
-            }
-
-            // Parse number from b
-            uint64_t val_b = 0;
-            size_t start_b = j;
-            while (j < b.size() && std::isdigit(b[j])) {
-                val_b = val_b * 10 + (b[j] - '0');
-                ++j;
-            }
-
-            // Compare values
-            if (val_a != val_b)
-                return val_a < val_b;
-
-            // Values are equal (e.g. "1" vs "01") -> fewer characters wins.
-            size_t len_a = i - start_a;
-            size_t len_b = j - start_b;
-            if (len_a != len_b)
-                return len_a < len_b;
-        }
-        // Normal character comparison
-        else {
-            if (a[i] != b[j])
-                return a[i] < b[j];
-            ++i;
-            ++j;
-        }
-    }
-
-    // If one string is a prefix of the other, the shorter one comes first
-    return a.size() < b.size();
-}
-
-uint32_t highest_cyc_seen = 0;
-
-/*
- * Format (each 32 bit):
- * +-------------------------------------------------------------+
- * | cycle | #sigs | sigid+status_rw 1 | sigid+status_rw 2 | ... |
- * +-------------------------------------------------------------+
- */
-void flush_cycle(uint32_t cycle)
-{
-    auto it = g_active_cycles.find(cycle);
-    if (it == g_active_cycles.end())
-        return;
-
-    std::unordered_map<uint32_t, status_rw>& data = it->second;
-
-    g_fd_logging.write(reinterpret_cast<const char*>(&cycle), sizeof(cycle));
-
-    uint32_t num_sigs = data.size();
-    g_fd_logging.write(reinterpret_cast<const char*>(&num_sigs), sizeof(num_sigs));
-
-    for (const auto& [sig_id, status] : data) {
-        uint32_t packed_data = (sig_id << 3) | status.status;
-        g_fd_logging.write(reinterpret_cast<const char*>(&packed_data), sizeof(packed_data));
-    }
-
-    // Free memory
-    g_active_cycles.erase(it);
-}
-
-// Track for each storage_id -> has it been accessed (and logged) once
-// after the injection window is over
-std::unordered_map<uint32_t, bool> accessed_after_window;
-#endif
 
 RotatingAccessBuffer g_accesses;
 
@@ -543,7 +412,7 @@ uint64_t Resiliator::randUniqueU64()
     return randNum;
 }
 
-// dimensions: pair of iteration variable names and dimensions
+// Dimensions: pair of iteration variable names and dimensions
 string Resiliator::emitBasicHashLine(
     const std::string& varNameProtected, const std::string& suffix,
     std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps,
@@ -680,29 +549,6 @@ string Resiliator::emitVarHashRecurse(
     return "";
 }
 
-#if 0
-void Resiliator::walkModules(
-    AstNodeModule* curModp, const std::string& curPath, HashOfps& ofps)
-{
-    curModp->foreach([&](AstCell* cellp) {
-        if (AstNodeModule* childModp = cellp->modp()) {
-            std::string childPath = curPath + cellp->nameProtect() + "->";
-            walkModules(childModp, childPath, ofps);
-        }
-    });
-
-    curModp->foreach([&](AstVar* varp) {
-        if (varp->isNbaTarget()) {
-            std::string varNameProtect = curPath + varp->nameProtect();
-            ofps.cpp->puts(
-                emitVarHashRecurse(
-                    varp, varNameProtect, varp->dtypep(), 0, "", {}, ofps)
-            );
-        }
-    });
-}
-#endif
-
 void Resiliator::emitHashLogic()
 {
     HashOfps ofps;
@@ -805,18 +651,6 @@ void Resiliator::emitHashLogic()
         });
     });
 
-#if 0
-    AstNodeModule* topModp = nullptr;
-    v3Global.rootp()->foreach([&](AstNodeModule* modp) {
-        if (modp->isTop())
-            topModp = modp;
-    });
-
-    if (topModp) {
-        walkModules(topModp, "top->rootp->", ofps);
-    }
-#endif
-
     ofps.cpp->puts("return hash;\n");
     ofps.cpp->puts("}\n");
 
@@ -833,21 +667,21 @@ void Resiliator::emitHashLogic()
 
 void Resiliator::emitFFRecurse(
     const AstVar* varp, const std::string& curStr,
-    AstNodeDType* dtypep, int& numFlops, V3OutCFile* ofp, V3OutCFile* ofpMap)
+    AstNodeDType* dtypep, int& numFlops, FlopOfps& ofps)
 {
     dtypep = dtypep->skipRefp();
     AstBasicDType* const basicp = dtypep->basicp();
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
         for (int i = 0; i < adtypep->elementsConst(); ++i) {
             emitFFRecurse(varp, curStr + "[" + cvtToStr(i) + "]",
-                                       adtypep->subDTypep(), numFlops, ofp, ofpMap);
+                                       adtypep->subDTypep(), numFlops, ofps);
         }
     } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
         const auto* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
         for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
              itemp = VN_AS(itemp->nextp(), MemberDType)) {
-            emitFFRecurse(varp,
-                curStr + "." + itemp->nameProtect(), itemp->dtypep(), numFlops, ofp, ofpMap);
+            emitFFRecurse(varp, curStr + "." + itemp->nameProtect(),
+                                       itemp->dtypep(), numFlops, ofps);
         }
     } else if (basicp &&
                 (basicp->keyword() == VBasicDTypeKwd::STRING ||
@@ -864,32 +698,34 @@ void Resiliator::emitFFRecurse(
             int word = 0;
             int bit = 0;
             while (bit < numBits) {
-                ofp->puts("FlipFlop(&" + curStr);
-                ofp->puts("[" + cvtToStr(word) + "]");
-                ofp->puts("," + cvtToStr(bit) + "),\n");
+                ofps.cpp->puts("/* " + cvtToStr(numFlops + bit) + " */ ");
+                ofps.cpp->puts("FlipFlop(&" + curStr);
+                ofps.cpp->puts("[" + cvtToStr(word) + "]");
+                ofps.cpp->puts("," + cvtToStr(bit) + "),\n");
                 if (bit < 31) {
                     ++bit;
                 } else {
                     bit = 0;
                     numBits -= 32;
                     ++word;
-                    ofpMap->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
-                    ofpMap->puts(cvtToStr(numFlops) + ", 32};\n");
+                    ofps.map->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
+                    ofps.map->puts(cvtToStr(numFlops) + ", 32};\n");
                     numFlops += 32;
                 }
             }
             if (bit > 0) {
-                ofpMap->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
-                ofpMap->puts(cvtToStr(numFlops) + ", " + cvtToStr(bit) + "};\n");
+                ofps.map->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
+                ofps.map->puts(cvtToStr(numFlops) + ", " + cvtToStr(bit) + "};\n");
                 numFlops += bit;
             }
         } else {
             for (int i = 0; i < numBits; ++i) {
-                ofp->puts("FlipFlop(&" + curStr);
-                ofp->puts("," + cvtToStr(i) + "),\n");
+                ofps.cpp->puts("/* " + cvtToStr(numFlops + i) + " */ ");
+                ofps.cpp->puts("FlipFlop(&" + curStr);
+                ofps.cpp->puts("," + cvtToStr(i) + "),\n");
             }
-            ofpMap->puts("g_log_map[(void*)&" + curStr + "] = {");
-            ofpMap->puts(cvtToStr(numFlops) + ", " + cvtToStr(numBits) + "};\n");
+            ofps.map->puts("g_log_map[(void*)&" + curStr + "] = {");
+            ofps.map->puts(cvtToStr(numFlops) + ", " + cvtToStr(numBits) + "};\n");
             numFlops += numBits;
         }
     } else {  // LCOV_EXCL_BR_LINE
@@ -899,14 +735,34 @@ void Resiliator::emitFFRecurse(
 
 void Resiliator::emitFlops()
 {
+    FlopOfps ofps;
+
     // Create resiliator_flops.h
-    const std::string filename = v3Global.opt.makeDir() + "/resiliator_flops.h";
-    V3OutCFile* ofp = new V3OutCFile(filename);
+    std::string filename = v3Global.opt.makeDir() + "/resiliator_flops.h";
+    ofps.h = new V3OutCFile(filename);
 
-    ofp->putsHeader();
-    ofp->putsGuard();
+    // Create and register resiliator_flops.cpp
+    filename = v3Global.opt.makeDir() + "/resiliator_flops.cpp";
+    ofps.cpp = new V3OutCFile(filename);
 
-    ofp->putsNoTracking(
+    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
+    cfilep->source(true);
+    cfilep->support(true);
+    v3Global.rootp()->addFilesp(cfilep);
+
+    // Create and register resiliator_log_map.cpp
+    filename = v3Global.opt.makeDir() + "/resiliator_log_map.cpp";
+    ofps.map = new V3OutCFile(filename);
+
+    cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
+    cfilep->source(true);
+    cfilep->support(true);
+    v3Global.rootp()->addFilesp(cfilep);
+
+    ofps.h->putsHeader();
+    ofps.h->putsGuard();
+
+    ofps.h->putsNoTracking(
 R"(
 extern std::unordered_map<uint64_t*, uint64_t> g_ff_key_map;
 
@@ -934,23 +790,17 @@ class FlipFlop {
     }
 };
 
-std::vector<FlipFlop> get_flops()" + EmitCUtil::symClassName() + R"(*s)
-{
-  std::vector<FlipFlop> flops = {
-)");
+std::vector<FlipFlop> get_flops()" + EmitCUtil::symClassName() + " *s);\n");
 
-    // Create and register resiliator_log_map.cpp
-    const std::string filenameMap = v3Global.opt.makeDir() + "/resiliator_log_map.cpp";
-    V3OutCFile* ofpMap = new V3OutCFile(filenameMap);
+    ofps.cpp->putsHeader();
+    ofps.cpp->puts("\n#include \"resiliator_flops.h\"\n\n");
+    ofps.cpp->puts("std::vector<FlipFlop> get_flops(" + EmitCUtil::symClassName() + " *s)\n");
+    ofps.cpp->puts("{\n");
+    ofps.cpp->puts("std::vector<FlipFlop> flops = {\n");
 
-    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filenameMap);
-    cfilep->source(true);
-    cfilep->support(true);
-    v3Global.rootp()->addFilesp(cfilep);
-
-    ofpMap->puts("#include \"resiliator_log.h\"\n\n");
-    ofpMap->puts("std::unordered_map<void *, TargetInfo> g_log_map;\n\n");
-    ofpMap->puts("void init_log_map(const " + EmitCUtil::symClassName() + "* s) {\n");
+    ofps.map->puts("#include \"resiliator_log.h\"\n\n");
+    ofps.map->puts("std::unordered_map<void *, TargetInfo> g_log_map;\n\n");
+    ofps.map->puts("void init_log_map(const " + EmitCUtil::symClassName() + "* s) {\n");
 
     // Each AstScope is an instance of a module
     v3Global.rootp()->foreach([&](AstScope* scopep) {
@@ -965,25 +815,21 @@ std::vector<FlipFlop> get_flops()" + EmitCUtil::symClassName() + R"(*s)
                 "s->" + VIdProtect::protectIf(scopep->nameDotless(),
                 scopep->protect()) + "." + varp->nameProtect();
 
-            emitFFRecurse(varp, varNameProtect, varp->dtypep(), numFlops, ofp, ofpMap);
+            emitFFRecurse(varp, varNameProtect, varp->dtypep(), numFlops, ofps);
         });
     });
 
-    ofp->putsNoTracking(
-R"(  };
-  return flops;
-}
-)");
+    ofps.h->putsEndGuard();
 
-//#define NUM_FLOPS )");
-    //ofp->puts(cvtToStr(numFlops));
+    ofps.cpp->puts("};\n");
+    ofps.cpp->puts("return flops;\n");
+    ofps.cpp->puts("}\n");
 
-    ofp->putsEndGuard();
+    ofps.map->puts("}\n");
 
-    ofpMap->puts("}\n");
-
-    delete ofp;
-    delete ofpMap;
+    delete ofps.h;
+    delete ofps.cpp;
+    delete ofps.map;
 }
 
 void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlow)
@@ -999,33 +845,11 @@ void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlo
         nodep->dpiImportPrototype() ||
         nodep->dpiImportWrapper()
     ) {
-        std::cout << "Excluding " << nodep->name() << " because ";
-        std::cout << nodep->isTrace() << "tr ";
-        std::cout << nodep->slow() << "sl ";
-        std::cout << nodep->isConstructor() << "co ";
-        std::cout << nodep->isDestructor() << "de ";
-        std::cout << nodep->dpiPure() << "pu ";
-        std::cout << nodep->dpiContext() << "ctx ";
-        std::cout << nodep->dpiExportDispatcher() << "xd ";
-        std::cout << nodep->dpiExportImpl() << "xi ";
-        std::cout << nodep->dpiImportPrototype() << "ip ";
-        std::cout << nodep->dpiImportWrapper() << "iw ";
-        std::cout << std::endl;
         return;
     }
 
     nodep->isEvalSubFunc(true);
-#if 0
-    for (int i = 0; i < depth; ++i)
-        std::cout << "  ";
-    std::cout << "In " << nodep->name() << ":" << std::endl;
-#endif
     nodep->foreach([&](AstNodeCCall* callp) {
-#if 0
-        for (int i = 0; i < depth; ++i)
-            std::cout << "  ";
-        std::cout << "Calling " << callp->funcp()->name() << std::endl;
-#endif
         markEvalFuncsRecurse(callp->funcp(), depth + 1, ignoreSlow);
     });
 }
@@ -1039,11 +863,6 @@ void Resiliator::markEvalFunctions()
         if (fname == "_eval_settle")
             markEvalFuncsRecurse(funcp, 0, /* ignoreSlow */ true);
     });
-#if 0
-    v3Global.rootp()->foreach([](AstCFunc* funcp) {
-        std::cout << "Func " << funcp->name() << ": " << funcp->isEvalSubFunc() << std::endl;
-    });
-#endif
 }
 
 void Resiliator::emitLogLogic()

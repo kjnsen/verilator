@@ -40,13 +40,15 @@ namespace Resiliator {
         const AstVar* varp, const std::string& varNameProtected,
         AstNodeDType* dtypep, int depth, const std::string& suffix,
         std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps);
-#if 0
-    void walkModules(
-        AstNodeModule* curModp, const std::string& curPath, HashOfps& ofps);
-#endif
+
+    struct FlopOfps {
+        V3OutCFile* h;   // resiliator_flops.h
+        V3OutCFile* cpp; // resiliator_flops.cpp
+        V3OutCFile* map; // resiliator_log_map.cpp
+    };
 
     void emitFFRecurse(const AstVar* varp, const std::string& curStr,
-                      AstNodeDType* dtypep, int& numFlops, V3OutCFile* ofp, V3OutCFile* ofpMap);
+                      AstNodeDType* dtypep, int& numFlops, FlopOfps& ofps);
     void emitFlops();
 
     void markEvalFunctions();

@@ -646,7 +646,11 @@ class EmitCHeader final : public EmitCConstInit {
         if (v3Global.opt.coverage()) puts("#include \"verilated_cov.h\"\n");
         if (v3Global.usesTiming()) puts("#include \"verilated_timing.h\"\n");
         if (v3Global.useRandomizeMethods()) puts("#include \"verilated_random.h\"\n");
-        if (!v3Global.opt.resiliator().empty()) puts("#include \"resiliator_log.h\"\n");
+        if (!v3Global.opt.resiliator().empty() && modp->name() == "__024root") {
+            puts("#include \"resiliator_log.h\"\n\n");
+            puts("extern bool g_test_if_nba_executed;\n");
+            puts("extern bool g_nba_executed;\n\n");
+        }
 
         std::set<string> cuse_set;
         auto add_to_cuse_set = [&](string s) { cuse_set.insert(s); };

@@ -647,7 +647,6 @@ public:
         bool decind = false;
         bool rhs = true;
         if (AstSel* const selp = VN_CAST(nodep->lhsp(), Sel)) {
-            //puts("OPT1");
             UASSERT_OBJ(selp->widthMin() == selp->widthConst(), selp, "Width mismatch");
             if (selp->widthMin() == 1) {
                 putnbs(nodep, "VL_ASSIGNBIT_");
@@ -659,10 +658,8 @@ public:
                     puts("I(");
                 }
                 wrapInLogReadsMaybe(selp->lsbp()); // Untested, how to trigger??
-                //iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
                 wrapInLogWriteMaybe(selp->fromp(), 1, selp->lsbp()); // Untested, how to trigger??
-                //iterateAndNextConstNull(selp->fromp());
                 if (rhs) puts(", ");
             } else {
                 putnbs(nodep, "VL_ASSIGNSEL_");
@@ -672,47 +669,37 @@ public:
                 putns(selp->fromp(), cvtToStr(selp->fromp()->widthMin()) + ", ");
                 puts(cvtToStr(nodep->widthMin()) + ", ");
                 wrapInLogReadsMaybe(selp->lsbp()); // Untested, how to trigger??
-                //iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
                 wrapInLogWriteMaybe(selp->fromp(), nodep->widthMin(), selp->lsbp()); // Untested, how to trigger??
-                //iterateAndNextConstNull(selp->fromp());
                 puts(", ");
             }
         } else if (const AstGetcRefN* const selp = VN_CAST(nodep->lhsp(), GetcRefN)) {
-            //puts("OPT2");
             // Write one char (8 bit) at lhs[rhs]
             wrapInLogWriteMaybe(selp->lhsp(), 8, selp->rhsp()); // Untested, how to trigger??
-            //iterateAndNextConstNull(selp->lhsp());
             puts(" = ");
             putnbs(selp, "VL_PUTC_N(");
             iterateAndNextConstNull(selp->lhsp());
             puts(", ");
             wrapInLogReadsMaybe(selp->rhsp()); // Untested, how to trigger??
-            //iterateAndNextConstNull(selp->rhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->lhsp())) {
-            //puts("OPT3");
             putnbs(varp, "VL_ASSIGN_");  // Set a systemC variable
             emitScIQW(varp);
             emitIQW(nodep);
             puts("(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
             wrapInLogWriteMaybe(nodep->lhsp(), nodep->widthMin()); // Untested, how to trigger??
-            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (AstVar* const varp = AstVar::scVarRecurse(nodep->rhsp())) {
-            //puts("OPT4");
             putnbs(varp, "VL_ASSIGN_");  // Get a systemC variable
             emitIQW(nodep);
             emitScIQW(varp);
             puts("(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
             wrapInLogWriteMaybe(nodep->lhsp(), nodep->widthMin()); // Untested, how to trigger??
-            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else if (const AstCvtPackedToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtPackedToArray)) {
-            puts("OPT5");
             putns(castp, "VL_UNPACK_");
             emitRU(nodep);
             emitIQW(nodep->dtypep()->subDTypep());
@@ -733,10 +720,8 @@ public:
             puts(", ");
             rhs = false;
             wrapInLogReadsMaybe(castp->fromp()); // Untested, how to trigger??
-            //iterateAndNextConstNull(castp->fromp());
         } else if (const AstCvtArrayToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtArrayToArray)) {
-            puts("OPT6");
             if (castp->reverse()) {
                 putns(castp, "VL_REVCOPY_Q(");
             } else {
@@ -747,11 +732,9 @@ public:
             // using potentially different amounts of bits per element, signature:
             // VL_COPY_Q(VlQueue<T>& q, const VlQueue<T>& from, int lbits, int srcElementBits, int dstElementBits)
             wrapInLogWriteMaybe(nodep->lhsp(), castp->dstElementBits()); // Untested, how to trigger??
-            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
             wrapInLogReadsMaybe(castp->fromp()); // Untested, how to trigger??
-            //iterateAndNextConstNull(castp->fromp());
             puts(", ");
             puts(cvtToStr(castp->blockSize()));
             puts(", ");
@@ -767,7 +750,6 @@ public:
                    && !VN_IS(nodep->rhsp(), StructSel)  //
                    && !VN_IS(nodep->rhsp(), ArraySel)  //
                    && !VN_IS(nodep->rhsp(), ExprStmt)) {
-            //puts("OPT7");
             // Wide functions assign into the array directly, don't need separate assign statement
             m_wideTempRefp = VN_AS(nodep->lhsp(), VarRef);
             // As an exception, put an extra log_write outside of where it is used
@@ -777,14 +759,11 @@ public:
             }
             paren = false;
         } else if (nodep->isWide() && !VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
-            //puts("OPT8");
             putnbs(nodep, "VL_ASSIGN_W(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
             wrapInLogWriteMaybe(nodep->lhsp(), nodep->widthMin()); // Untested, how to trigger??
-            //iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
         } else {
-            //puts("OPT9");
             paren = false;
             wrapInLogWriteMaybe(nodep->lhsp());
             puts(" ");
@@ -797,6 +776,12 @@ public:
         if (paren) puts(")");
         if (decind) ofp()->blockDec();
         puts(";\n");
+        if (nodep->lhsp()->name() == "__VnbaExecute") {
+            puts("if (g_test_if_nba_executed) {\n");
+            puts("g_nba_executed = static_cast<bool>(__VnbaExecute);\n");
+            puts("g_test_if_nba_executed = false;\n");
+            puts("}\n");
+        }
     }
     void visit(AstAssocSel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());

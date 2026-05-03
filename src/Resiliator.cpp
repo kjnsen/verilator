@@ -197,7 +197,7 @@ extern RotatingAccessBuffer g_accesses;
 
 extern std::unordered_map<void *, TargetInfo> g_log_map;
 
-void init_log_map(const )" + EmitCUtil::symClassName() + R"(* s);
+void init_log_map()" + EmitCUtil::symClassName() + R"(* s);
 
 void handle_read(int ff_idx);
 
@@ -531,7 +531,7 @@ string Resiliator::emitVarHashRecurse(
         if (dtypep->isWide()) {
             std::string out;
             const std::string ivar = "__Vi"s + cvtToStr(depth);
-            const int numElements = varp->widthWords();
+            const int numElements = dtypep->widthWords();
             out += ("for (int " + ivar + " = " + cvtToStr(0) + "; " + ivar + " < "
                                 + cvtToStr(numElements) + "; ++" + ivar + ") {\n");
             dimensions.emplace_back(ivar, numElements);
@@ -599,6 +599,7 @@ void Resiliator::emitHashLogic()
     ofps.keys = &ofpKeys;
 
     ofps.h->putsHeader();
+    ofps.h->putsGuard();
     ofps.cpp->putsHeader();
     ofps.init->putsHeader();
     ofps.arrs->putsHeader();
@@ -608,6 +609,22 @@ void Resiliator::emitHashLogic()
     ofps.h->puts("extern std::unordered_map<uint64_t*, uint64_t> g_ff_key_map;\n\n");
     ofps.h->puts("void init_hash_keys();\n");
     ofps.h->puts("void init_ff_key_map(const " + EmitCUtil::topClassName() + "* top);\n\n");
+    ofps.h->puts("struct HashBlock {\n");
+    ofps.h->puts("uint8_t *start;\n");
+    ofps.h->puts("size_t size;\n\n");
+    ofps.h->puts("HashBlock(uint8_t* s, size_t sz) : start(s), size(sz) {}\n");
+    ofps.h->puts("};\n\n");
+#if 0
+    ofps.h->puts("uint64_t XX3_64bits(const void *, size_t);\n\n");
+    ofps.h->puts("inline uint64_t hash_cont_mem(const std::vector<HashBlock>& blocks) {\n");
+    ofps.h->puts("uint64_t hash = 0;\n");
+    ofps.h->puts("for (const HashBlock& block : blocks) {\n");
+    ofps.h->puts("hash ^= XX3_64bits(block.start, block.size);\n");
+    ofps.h->puts("}\n");
+    ofps.h->puts("return hash;\n");
+    ofps.h->puts("}\n\n");
+#endif
+    ofps.h->puts("std::vector<HashBlock> register_hash_blocks(" + EmitCUtil::symClassName() + "* s);\n\n");
 
     ofps.cpp->puts("#include \"resiliator_hash.h\"\n\n");
     ofps.cpp->puts("uint64_t hash_state(const " + EmitCUtil::topClassName() + "* top) {\n");
@@ -650,6 +667,8 @@ void Resiliator::emitHashLogic()
             );
         });
     });
+
+    ofps.h->putsEndGuard();
 
     ofps.cpp->puts("return hash;\n");
     ofps.cpp->puts("}\n");
@@ -708,13 +727,13 @@ void Resiliator::emitFFRecurse(
                     bit = 0;
                     numBits -= 32;
                     ++word;
-                    ofps.map->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
+                    ofps.map->puts("g_log_map[&" + curStr + "[" + cvtToStr(word) + "]] = {");
                     ofps.map->puts(cvtToStr(numFlops) + ", 32};\n");
                     numFlops += 32;
                 }
             }
             if (bit > 0) {
-                ofps.map->puts("g_log_map[(void*)&" + curStr + "[" + cvtToStr(word) + "]] = {");
+                ofps.map->puts("g_log_map[&" + curStr + "[" + cvtToStr(word) + "]] = {");
                 ofps.map->puts(cvtToStr(numFlops) + ", " + cvtToStr(bit) + "};\n");
                 numFlops += bit;
             }
@@ -724,7 +743,7 @@ void Resiliator::emitFFRecurse(
                 ofps.cpp->puts("FlipFlop(&" + curStr);
                 ofps.cpp->puts("," + cvtToStr(i) + "),\n");
             }
-            ofps.map->puts("g_log_map[(void*)&" + curStr + "] = {");
+            ofps.map->puts("g_log_map[&" + curStr + "] = {");
             ofps.map->puts(cvtToStr(numFlops) + ", " + cvtToStr(numBits) + "};\n");
             numFlops += numBits;
         }
@@ -780,7 +799,7 @@ class FlipFlop {
       *addr = *addr ^ (1ULL << this->bit_index);
     }
 
-    uint64_t unflip_for_hash(uint64_t hash) {
+    uint64_t unflip_for_hash_old(uint64_t hash) {
       uint64_t unflipped_val = *addr ^ (1ULL << this->bit_index);
       return hash + (unflipped_val - *addr) * g_ff_key_map[addr];
     }
@@ -800,7 +819,7 @@ std::vector<FlipFlop> get_flops()" + EmitCUtil::symClassName() + " *s);\n");
 
     ofps.map->puts("#include \"resiliator_log.h\"\n\n");
     ofps.map->puts("std::unordered_map<void *, TargetInfo> g_log_map;\n\n");
-    ofps.map->puts("void init_log_map(const " + EmitCUtil::symClassName() + "* s) {\n");
+    ofps.map->puts("void init_log_map(" + EmitCUtil::symClassName() + "* s) {\n");
 
     // Each AstScope is an instance of a module
     v3Global.rootp()->foreach([&](AstScope* scopep) {
@@ -830,6 +849,196 @@ std::vector<FlipFlop> get_flops()" + EmitCUtil::symClassName() + " *s);\n");
     delete ofps.h;
     delete ofps.cpp;
     delete ofps.map;
+}
+
+// Protect a string that is going to be put into R"(...)"
+// If it contains ')"', replace it with ')" ")\"" R"('
+std::string Resiliator::protectRawStr(std::string str)
+{
+    size_t pos = 0;
+
+    while ((pos = str.find(")\"", pos)) != std::string::npos) {
+        constexpr const char *replacement = ")\" \")\\\"\" R\"(";
+        str.replace(pos, 2, replacement);
+        pos += strlen(replacement);
+    }
+
+    return str;
+}
+
+void Resiliator::emitNamesAndDiffRecurse(
+    const AstVar* varp, std::string varNameProtected,
+    AstNodeDType* dtypep, int depth, std::string prettyNameExpr,
+    NamesAndDiffOfps& ofps)
+{
+    dtypep = dtypep->skipRefp();
+    AstBasicDType* const basicp = dtypep->basicp();
+    if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+        const std::string ivar = "__Vi"s + cvtToStr(depth);
+        const int numElements = adtypep->elementsConst();
+        const std::string for_loop_header =
+            "for (int " + ivar + " = " + cvtToStr(0) + "; " + ivar + " < "
+            + cvtToStr(numElements) + "; ++" + ivar + ") {\n";
+        ofps.names_cpp->puts(for_loop_header);
+        ofps.diff_cpp->puts(for_loop_header);
+        varNameProtected += "[" + ivar + "]";
+        prettyNameExpr += "[)\" + std::to_string(" + ivar + ") + R\"(]";
+        emitNamesAndDiffRecurse(varp, varNameProtected, adtypep->subDTypep(),
+                                depth + 1, prettyNameExpr, ofps);
+        ofps.names_cpp->puts("}\n");
+        ofps.diff_cpp->puts("}\n");
+    } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
+        const auto* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
+        for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
+             itemp = VN_AS(itemp->nextp(), MemberDType)) {
+            emitNamesAndDiffRecurse(
+                varp, varNameProtected + "." + itemp->nameProtect(),
+                itemp->dtypep(), depth + 1, prettyNameExpr + "."
+                + protectRawStr(itemp->prettyName()),
+                ofps);
+        }
+    } else if (basicp &&
+                (basicp->keyword() == VBasicDTypeKwd::STRING ||
+                 basicp->isForkSync() ||
+                 basicp->isProcessRef() ||
+                 basicp->isDelayScheduler() ||
+                 basicp->isTriggerScheduler() ||
+                 basicp->isDynamicTriggerScheduler() ||
+                 basicp->isRandomGenerator() ||
+                 basicp->isStdRandomGenerator())) {
+        // Ignore
+    } else if (basicp) {
+        if (dtypep->isWide()) {
+            const std::string ivar = "__Vi"s + cvtToStr(depth);
+            const int numElements = dtypep->widthWords();
+            const std::string for_loop_header =
+                "for (int " + ivar + " = " + cvtToStr(0) + "; " + ivar + " < "
+                + cvtToStr(numElements) + "; ++" + ivar + ") {\n";
+            ofps.names_cpp->puts(for_loop_header);
+            ofps.diff_cpp->puts(for_loop_header);
+            varNameProtected += "[" + ivar + "]";
+            prettyNameExpr += "[)\" + std::to_string(" + ivar + ") + R\"(]";
+
+            ofps.names_cpp->puts("g_names_map[&s->" + varNameProtected + "] = ");
+            ofps.names_cpp->putsNoTracking(prettyNameExpr + ")\"");
+            ofps.names_cpp->puts(";\n}\n");
+            ofps.diff_cpp->puts("CHECK_DIFF_AND_ADD(" + varNameProtected + ");\n");
+            ofps.diff_cpp->puts("}\n");
+        } else {
+            ofps.names_cpp->puts("g_names_map[&s->" + varNameProtected + "] = ");
+            ofps.names_cpp->putsNoTracking(prettyNameExpr + ")\"");
+            ofps.names_cpp->puts(";\n");
+            ofps.diff_cpp->puts("CHECK_DIFF_AND_ADD(" + varNameProtected + ");\n");
+        }
+    } else {  // LCOV_EXCL_BR_LINE
+        v3fatalSrc("Unknown node type in name and diff functions generator: " << varp->prettyTypeName());
+    }
+}
+
+void Resiliator::emitNamesAndDiff()
+{
+    NamesAndDiffOfps ofps;
+
+    // Create resiliator_flops.h
+    std::string filename = v3Global.opt.makeDir() + "/resiliator_diff.h";
+    ofps.diff_h = new V3OutCFile(filename);
+
+    // Create and register resiliator_flops.cpp
+    filename = v3Global.opt.makeDir() + "/resiliator_diff.cpp";
+    ofps.diff_cpp = new V3OutCFile(filename);
+
+    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
+    cfilep->source(true);
+    cfilep->support(true);
+    v3Global.rootp()->addFilesp(cfilep);
+
+    // Create resiliator_names.h
+    filename = v3Global.opt.makeDir() + "/resiliator_names.h";
+    ofps.names_h = new V3OutCFile(filename);
+
+    // Create and register resiliator_names.cpp
+    filename = v3Global.opt.makeDir() + "/resiliator_names.cpp";
+    ofps.names_cpp = new V3OutCFile(filename);
+
+    cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
+    cfilep->source(true);
+    cfilep->support(true);
+    v3Global.rootp()->addFilesp(cfilep);
+
+    ofps.names_h->putsHeader();
+    ofps.names_cpp->putsHeader();
+    ofps.diff_h->putsHeader();
+    ofps.diff_cpp->putsHeader();
+
+    ofps.names_h->putsGuard();
+    ofps.diff_h->putsGuard();
+
+    ofps.names_h->puts("\nextern std::unordered_map<void *, std::string> g_names_map;\n\n");
+    ofps.names_h->puts("void init_names_map(" + EmitCUtil::symClassName() + "* s);\n");
+
+    ofps.names_cpp->puts("#include \"resiliator_names.h\"\n\n");
+    ofps.names_cpp->puts("std::unordered_map<void *, std::string> g_names_map;\n\n");
+    ofps.names_cpp->puts("void init_names_map(" + EmitCUtil::symClassName() + "* s) {\n");
+
+    ofps.diff_h->puts("\nstruct DiffInfo {\n");
+    ofps.diff_h->puts("void *addr_golden;\n");
+    ofps.diff_h->puts("void *addr_faulty;\n");
+    ofps.diff_h->puts("size_t size;\n\n");
+    ofps.diff_h->puts("DiffInfo(void *g, void *f, size_t sz)\n");
+    ofps.diff_h->puts("      : addr_golden(g)\n");
+    ofps.diff_h->puts("    , addr_faulty(f)\n");
+    ofps.diff_h->puts("    , size(sz) {}\n");
+    ofps.diff_h->puts("};\n\n");
+    ofps.diff_h->puts("std::vector<DiffInfo> state_diff(");
+    ofps.diff_h->puts(EmitCUtil::symClassName() + "* golden, ");
+    ofps.diff_h->puts(EmitCUtil::symClassName() + "* faulty);\n");
+
+    ofps.diff_cpp->puts("#include \"resiliator_diff.h\"\n\n");
+    ofps.diff_cpp->puts("#define CHECK_DIFF_AND_ADD(sig) \\\n");
+    ofps.diff_cpp->puts("if (golden->sig != faulty->sig) { \\\n");
+    ofps.diff_cpp->puts("res.emplace_back(&golden->sig, &faulty->sig, sizeof(golden->sig)); \\\n");
+    ofps.diff_cpp->puts("}\n\n");
+    ofps.diff_cpp->puts("std::vector<DiffInfo> state_diff(");
+    ofps.diff_cpp->puts(EmitCUtil::symClassName() + "* golden, ");
+    ofps.diff_cpp->puts(EmitCUtil::symClassName() + "* faulty) {\n");
+    ofps.diff_cpp->puts("std::vector<DiffInfo> res;\n");
+
+    // Each AstScope is an instance of a module
+    v3Global.rootp()->foreach([&](AstScope* scopep) {
+        AstNodeModule* modp = scopep->modp();
+        UASSERT_OBJ(modp, scopep, "AstScope node should have associated module");
+
+        modp->foreach([&](AstVar* varp) {
+            if (!varp->isNbaTarget())
+                return;
+
+            std::string varNameProtected =
+                VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + 
+                "." + varp->nameProtect();
+
+            std::string varNamePretty;
+            if (scopep->prettyName() != "TOP") {
+                varNamePretty = scopep->prettyName() + ".";
+            }
+            varNamePretty += varp->prettyName();
+
+            emitNamesAndDiffRecurse(
+                varp, varNameProtected, varp->dtypep(), 0,
+                "R\"(" + protectRawStr(varNamePretty), ofps);
+        });
+    });
+
+    ofps.names_h->putsEndGuard();
+    ofps.diff_h->putsEndGuard();
+
+    ofps.names_cpp->puts("}\n");
+    ofps.diff_cpp->puts("return res;\n");
+    ofps.diff_cpp->puts("}\n");
+
+    delete ofps.names_h;
+    delete ofps.names_cpp;
+    delete ofps.diff_h;
+    delete ofps.diff_cpp;
 }
 
 void Resiliator::markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlow)
@@ -863,6 +1072,84 @@ void Resiliator::markEvalFunctions()
         if (fname == "_eval_settle")
             markEvalFuncsRecurse(funcp, 0, /* ignoreSlow */ true);
     });
+}
+
+void Resiliator::emitContMemHashLogic(
+    std::unordered_map<AstNodeModule*, std::vector<AstVar*>> sortedVars)
+{
+    // Create and register resiliator_hash_cont.cpp
+    std::string filename = v3Global.opt.makeDir() + "/resiliator_hash_cont.cpp";
+    V3OutCFile* ofp = new V3OutCFile(filename);
+
+    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
+    cfilep->source(true);
+    cfilep->support(true);
+    v3Global.rootp()->addFilesp(cfilep);
+
+    ofp->putsHeader();
+
+    ofp->puts("\n#include \"resiliator_hash.h\"\n\n");
+#if 0
+    ofp->puts("uint64_t XX3_64bits(const void *, size_t);\n\n");
+
+    ofp->puts("inline uint64_t hash_cont_mem(const std::vector<HashBlock>& blocks) {\n");
+    ofp->puts("uint64_t hash = 0;\n");
+    ofp->puts("for (const HashBlock& block : blocks) {\n");
+    ofp->puts("hash ^= XX3_64bits(block.start, block.size);\n");
+    ofp->puts("}\n");
+    ofp->puts("return hash;\n");
+    ofp->puts("}\n\n");
+#endif
+
+    ofp->puts("std::vector<HashBlock> register_hash_blocks(" +
+              EmitCUtil::symClassName() + "* s) {\n");
+    ofp->puts("std::vector<HashBlock> blocks{};\n");
+    ofp->puts("uint8_t *cur_start;\n");
+    ofp->puts("uint8_t *cur_end;\n");
+    ofp->puts("size_t cur_size;\n\n");
+
+    // Each AstScope is an instance of a module
+    v3Global.rootp()->foreach([&](AstScope* scopep) {
+        AstNodeModule* modp = scopep->modp();
+        UASSERT_OBJ(modp, scopep, "AstScope node should have associated module");
+
+        std::vector<AstVar*>& varps = sortedVars[modp];
+
+        std::string startVarNameProtect;
+        std::string lastVarNameProtect;
+
+        for (AstVar* varp : varps) {
+            if (!varp->isNbaTarget()) {
+                break;
+            }
+
+            std::string curVarNameProtect = "s->" +
+                VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) +
+                "." + varp->nameProtect();
+
+            if (startVarNameProtect.empty()) {
+                startVarNameProtect = curVarNameProtect;
+            }
+            lastVarNameProtect = curVarNameProtect;
+        }
+
+        if (!startVarNameProtect.empty()) {
+            ofp->puts("// " + EmitCUtil::prefixNameProtect(modp) + "\n");
+            ofp->puts("cur_start = reinterpret_cast<uint8_t*>(&" + startVarNameProtect + ");\n");
+            ofp->puts("cur_end = reinterpret_cast<uint8_t*>(&" + lastVarNameProtect + ");\n");
+            ofp->puts("cur_size = static_cast<size_t>(cur_end - cur_start) + sizeof(" +
+                      lastVarNameProtect + ");\n");
+            ofp->puts("blocks.emplace_back(cur_start, cur_size);\n");
+        }
+    });
+
+    ofp->puts("\nfor (HashBlock& block : blocks) {\n");
+    ofp->puts("std::memset(block.start, 0, block.size);\n");
+    ofp->puts("}\n\n");
+    ofp->puts("return blocks;\n");
+    ofp->puts("}\n");
+
+    delete ofp;
 }
 
 void Resiliator::emitLogLogic()

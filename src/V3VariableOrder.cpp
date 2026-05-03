@@ -29,6 +29,7 @@
 #include "V3ExecGraph.h"
 #include "V3TSP.h"
 #include "V3ThreadPool.h"
+#include "Resiliator.h"
 
 #include <vector>
 
@@ -156,6 +157,26 @@ class VariableOrder final {
                         if (ap->isStatic() != bp->isStatic()) {  // Non-statics before statics
                             return bp->isStatic();
                         }
+
+                        // Resiliator targets first, then Nba targets
+                        if (!v3Global.opt.resiliator().empty()) {
+#if 0
+                            bool aiRT = ap->isResiliatorTarget();
+                            bool biRT = bp->isResiliatorTarget();
+                            std::cout << "resTarget " << aiRT << " and " << biRT << std::endl;
+                            if (aiRT != biRT) {
+                                std::cout << "resiliatorTarget " << aiRT << std::endl;
+                                return aiRT;
+                            }
+#endif
+
+                            bool aiNT = ap->isNbaTarget();
+                            bool biNT = bp->isNbaTarget();
+                            if (aiNT != biNT) {
+                                return aiNT;
+                            }
+                        }
+
                         UASSERT(m_attributes.find(ap) != m_attributes.end()
                                     && m_attributes.find(bp) != m_attributes.end(),
                                 "m_attributes should be populated for each AstVar");
@@ -164,12 +185,27 @@ class VariableOrder final {
                         if (attrA.anonOk != attrB.anonOk) {  // Anons before non-anons
                             return attrA.anonOk;
                         }
+
+                        if (!v3Global.opt.resiliator().empty()) {
+                            if (ap->isNbaTarget() /* && bp->isNbaTarget */) {
+                                const int aWidth = ap->dtypeSkipRefp()->widthAlignBytes();
+                                const int bWidth = bp->dtypeSkipRefp()->widthAlignBytes();
+                                if (aWidth != bWidth) {
+                                    return aWidth > bWidth;
+                                }
+                            }
+                        }
+
                         return attrA.stratum < attrB.stratum;  // Finally sort by stratum
                     });
     }
 
     // Sort by MTask-affinity first, then the same as simpleSortVars
     void tspSortVars(std::vector<AstVar*>& varps) {
+        if (!v3Global.opt.resiliator().empty()) {
+            v3fatal("--resiliator option was used in combination with "
+                    "multithreading (--threads n, n > 1). Use --threads 1");
+        }
         // Map from "MTask affinity" -> "variable list"
         std::map<const MTaskIdVec, std::vector<AstVar*>> m2v;
         const MTaskIdVec emptyVec(ExecMTask::numUsedIds(), false);
@@ -282,6 +318,7 @@ void V3VariableOrder::orderAll(AstNetlist* netlistp) {
             });
         }
     }
+    Resiliator::emitContMemHashLogic(sortedVars);
     if (v3Global.opt.stats()) V3Stats::statsStage("variableorder-sort");
 
     // Insert them back under the module, in the new order, but at

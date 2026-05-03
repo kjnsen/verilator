@@ -646,6 +646,7 @@ static void process() {
         Resiliator::emitFlops();
         Resiliator::emitLogLogic();
         Resiliator::emitHashLogic();
+        Resiliator::emitNamesAndDiff();
     }
 
     if (!v3Global.opt.lintOnly() && !v3Global.opt.serializeOnly() && !v3Global.opt.dpiHdrOnly()) {

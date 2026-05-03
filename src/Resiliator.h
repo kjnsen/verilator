@@ -41,6 +41,10 @@ namespace Resiliator {
         AstNodeDType* dtypep, int depth, const std::string& suffix,
         std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps);
 
+    // Code that can hash NBA targets from contiguous memory
+    void emitContMemHashLogic(
+        std::unordered_map<AstNodeModule*, std::vector<AstVar*>> sortedVars);
+
     struct FlopOfps {
         V3OutCFile* h;   // resiliator_flops.h
         V3OutCFile* cpp; // resiliator_flops.cpp
@@ -50,6 +54,20 @@ namespace Resiliator {
     void emitFFRecurse(const AstVar* varp, const std::string& curStr,
                       AstNodeDType* dtypep, int& numFlops, FlopOfps& ofps);
     void emitFlops();
+
+    struct NamesAndDiffOfps {
+        V3OutCFile* names_h;   // resiliator_names.h
+        V3OutCFile* names_cpp; // resiliator_names.cpp
+        V3OutCFile* diff_h;    // resiliator_diff.cpp
+        V3OutCFile* diff_cpp;  // resiliator_diff.cpp
+    };
+
+    std::string protectRawStr(std::string str);
+    void emitNamesAndDiffRecurse(
+        const AstVar* varp, std::string varNameProtected,
+        AstNodeDType* dtypep, int depth, std::string prettyNameExpr,
+        NamesAndDiffOfps& ofps);
+    void emitNamesAndDiff();
 
     void markEvalFunctions();
     void markEvalFuncsRecurse(AstCFunc* nodep, int depth, bool ignoreSlow);

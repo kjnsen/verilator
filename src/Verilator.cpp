@@ -645,7 +645,6 @@ static void process() {
     if (!v3Global.opt.resiliator().empty()) {
         Resiliator::emitFlops();
         Resiliator::emitLogLogic();
-        Resiliator::emitHashLogic();
         Resiliator::emitNamesAndDiff();
     }
 

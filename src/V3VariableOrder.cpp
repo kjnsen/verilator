@@ -158,18 +158,9 @@ class VariableOrder final {
                             return bp->isStatic();
                         }
 
-                        // Resiliator targets first, then Nba targets
+                        // NBA targets first, so that they are contiguous in
+                        // memory and hashing can be done fast
                         if (!v3Global.opt.resiliator().empty()) {
-#if 0
-                            bool aiRT = ap->isResiliatorTarget();
-                            bool biRT = bp->isResiliatorTarget();
-                            std::cout << "resTarget " << aiRT << " and " << biRT << std::endl;
-                            if (aiRT != biRT) {
-                                std::cout << "resiliatorTarget " << aiRT << std::endl;
-                                return aiRT;
-                            }
-#endif
-
                             bool aiNT = ap->isNbaTarget();
                             bool biNT = bp->isNbaTarget();
                             if (aiNT != biNT) {
@@ -318,7 +309,7 @@ void V3VariableOrder::orderAll(AstNetlist* netlistp) {
             });
         }
     }
-    Resiliator::emitContMemHashLogic(sortedVars);
+    Resiliator::emitHashLogic(sortedVars);
     if (v3Global.opt.stats()) V3Stats::statsStage("variableorder-sort");
 
     // Insert them back under the module, in the new order, but at

@@ -335,14 +335,11 @@ public:
     // The Targets include indexing and member accesses
     // Example: target[0].__PVT__a[1] emits
     // ", target[0].__PVT__a[1]"
-    void emitTargets(std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>> targets) {
+    void emitTargets(std::vector<AstNode*>& targets) {
         std::unordered_set<AstNode*> uniqueTargets;
 
-        for (auto& targetPair : targets) {
-            AstNode* target = targetPair.first;
-            Resiliator::SelectorInfo& info = targetPair.second;
-
-            // Filter duplicates, don't count write targets
+        for (AstNode*& target : targets) {
+            // Filter duplicates
             bool duplicate = false;
             for (AstNode* seenBeforeNode : uniqueTargets) {
                 if (target->sameTree(seenBeforeNode)) {
@@ -356,14 +353,18 @@ public:
 
             puts(", ");
 
-            // Emit the target (including selectors)
+            // Emit the target (including selectors like [0])
             // visit; can't call visit directly as it would always call visit(AstNode*)
             target->accept(*this);
         }
 
         int numTargets = uniqueTargets.size();
-        if (numTargets > Resiliator::maxEmittedTargets)
-            Resiliator::maxEmittedTargets = numTargets;
+        int curMax = Resiliator::maxEmittedTargets.load(std::memory_order_relaxed);
+
+        while (curMax < numTargets &&
+               !Resiliator::maxEmittedTargets.compare_exchange_weak(
+                   curMax, numTargets, std::memory_order_relaxed))
+            ;
     }
 
     // Example: for input node a[b&c]->mem1[b|c] where a and b are NBA targets, it emits
@@ -440,10 +441,10 @@ public:
         }
 
         // Determine the NBA targets in the expr
-        Resiliator::TargetsWithSelectorsVisitor targetsHelper(nodep);
-        std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& targets = targetsHelper.targetsWithSelectors();
+        Resiliator::TargetsVisitor targetsHelper(nodep);
+        std::vector<AstNode*>& targets = targetsHelper.targets();
 
-        if (targets.size() > 0) {
+        if (!targets.empty()) {
             puts("LOG_READS(");
 
             // Output the expr and targets

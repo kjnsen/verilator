@@ -2,12 +2,11 @@
 
 #include "Resiliator.h"
 #include "V3EmitCBase.h"
-#include "V3Os.h"
-#include <random>
 
-int Resiliator::maxEmittedTargets = 0;
+std::atomic<int> Resiliator::maxEmittedTargets = 0;
 int Resiliator::numFlops = 0;
 std::unordered_set<std::string> emittedTargets;
+std::mutex emittedTargetsMutex;
 
 class ResiliatorError : public std::runtime_error {
 public:
@@ -45,104 +44,75 @@ AstNodeBiop* Resiliator::isIndexing(AstNode* nodep)
     // like VL_SEL_WWII(...) and only for BLOCKTEMPs so far
     /*
     if (AstSel* selp = VN_CAST(nodep, Sel)) {
-        std::cout << "FOUND ASTSEL in isIndexing\n";
+        std::cout << "Found ASTSEL in isIndexing\n";
         std::cout << nodep->name() << "\n";
         std::cout << nodep << "\n";
         std::cout << nodep->dtypep() << "\n";
         nodep->dumpTree(std::cout, "- ");
     }
     */
+#if 0
     if (AstSliceSel* selp = VN_CAST(nodep, SliceSel)) {
-        std::cout << "FOUND ASTSLICESEL in isIndexing\n";
+        std::cout << "Found ASTSLICESEL in isIndexing\n";
         std::cout << nodep->name() << "\n";
         std::cout << nodep << "\n";
         std::cout << nodep->dtypep() << "\n";
         nodep->dumpTree(std::cout, "- ");
     }
+#endif
 
     return nullptr;
 }
 
-AstNodeDType* Resiliator::TargetsWithSelectorsVisitor::hasTargetAsChild(AstNode* nodep, Resiliator::SelectorInfo& info)
+bool Resiliator::TargetsVisitor::hasTargetAsChild(AstNode* nodep)
 {
     if (!nodep)
-        return nullptr;
+        return false;
 
     if (AstVarRef* vrefp = VN_CAST(nodep, VarRef)) {
         if (vrefp->isResiliatorTarget()) {
+            const std::lock_guard<std::mutex> lock(emittedTargetsMutex);
             emittedTargets.insert(vrefp->varp()->name());
-            return vrefp->varp()->dtypep()->skipRefp();
+            return true;
         }
-
-        return nullptr;
+        return false;
     }
 
-    // Indexing nodes
+    // Indexing node
     if (AstNodeBiop* biopp = isIndexing(nodep)) {
-        AstNodeDType* childDTypep = hasTargetAsChild(biopp->lhsp(), info);
-
-        if (!childDTypep)
-            return nullptr;
-
-        info.idxPtrs.emplace_back(biopp->rhsp());
-
-        // Don't handle indexed basic dtypes (#bits > 64) here
-        if (AstBasicDType* basicp = VN_CAST(childDTypep, BasicDType))
-            return basicp;
-
-        // Packed structs/unions are essentially basic dtypes
-        if (AstNodeUOrStructDType* UOrSp = VN_CAST(childDTypep, NodeUOrStructDType))
-            return UOrSp;
-
-        // Handle non-basic dtypes by taking the subtype
-        return childDTypep->subDTypep()->skipRefp();
+        iterate(biopp->rhsp());
+        return hasTargetAsChild(biopp->lhsp());
     }
-
-    // Helper function to deduce the resulting type when a struct/union is accessed
-    auto getMemberType = [](AstNodeDType* childDTypep, const std::string& memberName) -> AstNodeDType* {
-        if (AstNodeUOrStructDType* UOrSp = VN_CAST(childDTypep, NodeUOrStructDType)) {
-            for (AstMemberDType* itemp = UOrSp->membersp();
-                 itemp;
-                 itemp = VN_AS(itemp->nextp(), MemberDType)) {
-
-                if (itemp->name() == memberName) {
-                    return itemp->subDTypep()->skipRefp();
-                }
-            }
-        }
-        return nullptr;
-    };
 
     // Member access with StructSel
     if (AstStructSel* selp = VN_CAST(nodep, StructSel)) {
-        AstNodeDType* childDTypep = hasTargetAsChild(selp->fromp(), info);
-        return getMemberType(childDTypep, selp->name());
-    }
-    // Member access with MemberSel
-    else if (AstMemberSel* selp = VN_CAST(nodep, MemberSel)) {
-        AstNodeDType* childDTypep = hasTargetAsChild(selp->fromp(), info);
-        return getMemberType(childDTypep, selp->name());
+        return hasTargetAsChild(selp->fromp());
     }
 
-    return nullptr;
+    // Member access with MemberSel
+    if (AstMemberSel* selp = VN_CAST(nodep, MemberSel)) {
+        return hasTargetAsChild(selp->fromp());
+    }
+
+    return false;
 }
 
-void Resiliator::TargetsWithSelectorsVisitor::visit(AstNode* nodep)
+void Resiliator::TargetsVisitor::visit(AstNode* nodep)
 {
-    Resiliator::SelectorInfo info;
-    if (AstNodeDType* dtypep = hasTargetAsChild(nodep, info)) {
-        info.dtypep = dtypep;
-        m_targetsWithSelectors.emplace_back(nodep, std::move(info));
-        if (AstNodeBiop* biopp = isIndexing(nodep))
-            iterate(biopp->rhsp());
+    if (VN_IS(nodep, VarRef) || isIndexing(nodep) || 
+        VN_IS(nodep, StructSel) || VN_IS(nodep, MemberSel)) {
+
+        if (hasTargetAsChild(nodep)) {
+            m_targets.push_back(nodep);
+        }
     } else {
         iterateChildren(nodep);
     }
 }
 
-std::vector<std::pair<AstNode*, Resiliator::SelectorInfo>>& Resiliator::TargetsWithSelectorsVisitor::targetsWithSelectors()
+std::vector<AstNode*>& Resiliator::TargetsVisitor::targets()
 {
-    return m_targetsWithSelectors;
+    return m_targets;
 }
 
 void Resiliator::emitLogLogicHeader()
@@ -165,7 +135,7 @@ enum class EvalPhase
 };
 
 extern EvalPhase g_eval_phase;
-extern uint32_t g_cycle_log;
+extern int g_cycle_log;
 extern bool g_eval_posedge;
 
 enum class Access {
@@ -275,8 +245,10 @@ T* log_write_offset(T* sigref, int offset, int numbits)
 )"
     );
 
+    int maxTargets = Resiliator::maxEmittedTargets.load(std::memory_order_relaxed);
+
     // Output FOREACH helper macros similar to FE_1
-    for (int i = 2; i <= maxEmittedTargets; ++i) {
+    for (int i = 2; i <= maxTargets; ++i) {
         std::string params = "";
         std::string addrs = "";
 
@@ -299,7 +271,7 @@ T* log_write_offset(T* sigref, int offset, int numbits)
 
     // Output GET_MACRO content, which counts the arguments.
     // Counters have the form: ",s<i>"
-    for (int i = 1; i <= maxEmittedTargets; ++i) {
+    for (int i = 1; i <= maxTargets; ++i) {
         ofp->putsNoTracking(",s" + cvtToStr(i));
     }
 
@@ -310,7 +282,7 @@ T* log_write_offset(T* sigref, int offset, int numbits)
     );
 
     // Output content from the GET_MACRO call, with the form: "FE_<i>,"
-    for (int i = maxEmittedTargets; i >= 0; --i) {
+    for (int i = maxTargets; i >= 0; --i) {
         ofp->putsNoTracking("FE_" + cvtToStr(i) + ",");
     }
 
@@ -360,7 +332,7 @@ void add(int ff_idx, int cycle, Access acc)
 
 void handle_read(int ff_idx)
 {
-    uint32_t cycle = g_cycle_log;
+    int cycle = g_cycle_log;
     if (!g_eval_posedge && g_eval_phase == EvalPhase::Comb)
         ++cycle;
 
@@ -394,294 +366,6 @@ void log_write_impl(uint32_t *addr)
     );
 
     delete ofp;
-}
-
-uint64_t Resiliator::randUniqueU64()
-{
-    static std::unordered_set<uint64_t> alreadySeenNums;
-    static std::mt19937_64 gen(0);
-    static std::uniform_int_distribution<uint64_t> distrib;
-
-    uint64_t randNum;
-    do {
-        randNum = distrib(gen) | 1;
-    } while (alreadySeenNums.find(randNum) != alreadySeenNums.end());
-
-    alreadySeenNums.insert(randNum);
-
-    return randNum;
-}
-
-// Dimensions: pair of iteration variable names and dimensions
-string Resiliator::emitBasicHashLine(
-    const std::string& varNameProtected, const std::string& suffix,
-    std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps,
-    bool isResiliatorTarget)
-{
-    static int hashArrCount = 0;
-
-    std::string out = "hash += (uint64_t)" + varNameProtected + suffix + " * ";
-
-    if (dimensions.empty()) {
-        // Extend hash function
-        const std::string keyStr = std::to_string(randUniqueU64());
-        out += keyStr + "U;\n";
-
-        // Extend FF-to-key map file
-        if (isResiliatorTarget) {
-            ofps.tmap->puts("g_ff_key_map[reinterpret_cast<uint64_t*>(&(" +
-                varNameProtected + suffix + "))] = " + keyStr + "U;\n");
-        }
-    } else {
-        const std::string hashArrName = "hash_arr" + std::to_string(hashArrCount++);
-
-        // Extend hash function
-        out += hashArrName;
-        for (int i = 0; i < dimensions.size(); ++i)
-            out += "[" + dimensions[i].first + "]";
-        out += ";\n";
-
-        // Extend hash init function
-        ofps.init->puts("file.read(reinterpret_cast<char *>(" + hashArrName +
-                        ".data()), sizeof(" + hashArrName + "));\n");
-
-        // Extend hash array declarations
-        std::string decl;
-        for (int i = 0; i < dimensions.size(); ++i)
-            decl += "std::array<";
-        decl += "uint64_t";
-        for (int i = dimensions.size() - 1; i >= 0; --i)
-            decl += ", " + std::to_string(dimensions[i].second) + ">";
-        decl += " " + hashArrName + ";\n";
-        ofps.arrs->puts(decl);
-        ofps.h->puts("extern " + decl);
-
-        // Extend hash keys file
-        int numKeys = 1;
-        for (int i = 0; i < dimensions.size(); ++i)
-            numKeys *= dimensions[i].second;
-        for (int i = 0; i < numKeys; ++i) {
-            uint64_t key = randUniqueU64();
-            ofps.keys->write(reinterpret_cast<const char *>(&key), sizeof(key));
-        }
-
-        // Extend FF-to-key map file
-        if (isResiliatorTarget) {
-            for (int i = 0; i < dimensions.size(); ++i) {
-                const std::string& ivar = dimensions[i].first;
-                ofps.tmap->puts("for (int " + ivar + " = 0; " + ivar + " < " +
-                    cvtToStr(dimensions[i].second) + "; ++" + ivar + ") {\n");
-            }
-            ofps.tmap->puts("g_ff_key_map[reinterpret_cast<uint64_t*>(&(" +
-                varNameProtected + suffix + "))] = " + hashArrName);
-            for (int i = 0; i < dimensions.size(); ++i)
-                ofps.tmap->puts("[" + dimensions[i].first + "]");
-            ofps.tmap->puts(";\n");
-            for (int i = 0; i < dimensions.size(); ++i)
-                ofps.tmap->puts("}\n");
-        }
-    }
-
-    return out;
-}
-
-string Resiliator::emitVarHashRecurse(
-    const AstVar* varp, const std::string& varNameProtected,
-    AstNodeDType* dtypep, int depth, const std::string& suffix,
-    std::vector<std::pair<std::string, int>> dimensions, HashOfps& ofps)
-{
-    dtypep = dtypep->skipRefp();
-    AstBasicDType* const basicp = dtypep->basicp();
-    if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
-        UASSERT_OBJ(adtypep->hi() >= adtypep->lo(), varp,
-                    "Should have swapped msb & lsb earlier.");
-        const std::string ivar = "__Vi"s + cvtToStr(depth);
-        const int numElements = adtypep->elementsConst();
-        const std::string pre = ("for (int " + ivar + " = " + cvtToStr(0) + "; " + ivar + " < "
-                            + cvtToStr(numElements) + "; ++" + ivar + ") {\n");
-        dimensions.emplace_back(ivar, numElements);
-        const std::string below
-            = emitVarHashRecurse(varp, varNameProtected, adtypep->subDTypep(),
-                                 depth + 1, suffix + "[" + ivar + "]",
-                                 dimensions, ofps);
-        const std::string post = "}\n";
-        return below.empty() ? "" : pre + below + post;
-    } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
-        const auto* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
-        std::string literal;
-        for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
-             itemp = VN_AS(itemp->nextp(), MemberDType)) {
-            const std::string line = emitVarHashRecurse(
-                varp, varNameProtected + suffix + "." + itemp->nameProtect(),
-                itemp->dtypep(), depth + 1, "", dimensions, ofps);
-            if (!line.empty()) literal += line;
-        }
-        return literal;
-    } else if (basicp &&
-                (basicp->keyword() == VBasicDTypeKwd::STRING ||
-                 basicp->isForkSync() ||
-                 basicp->isProcessRef() ||
-                 basicp->isDelayScheduler() ||
-                 basicp->isTriggerScheduler() ||
-                 basicp->isDynamicTriggerScheduler() ||
-                 basicp->isRandomGenerator() ||
-                 basicp->isStdRandomGenerator())) {
-        return "";
-    } else if (basicp) {
-        if (dtypep->isWide()) {
-            std::string out;
-            const std::string ivar = "__Vi"s + cvtToStr(depth);
-            const int numElements = dtypep->widthWords();
-            out += ("for (int " + ivar + " = " + cvtToStr(0) + "; " + ivar + " < "
-                                + cvtToStr(numElements) + "; ++" + ivar + ") {\n");
-            dimensions.emplace_back(ivar, numElements);
-            out += emitBasicHashLine(varNameProtected, suffix + "[" + ivar + "]",
-                                     dimensions, ofps, varp->isResiliatorTarget());
-            out += "}\n";
-            return out;
-        } else {
-            return emitBasicHashLine(varNameProtected, suffix, dimensions, ofps,
-                                     varp->isResiliatorTarget());
-        }
-    } else {  // LCOV_EXCL_BR_LINE
-        v3fatalSrc("Unknown node type in hash generator: " << varp->prettyTypeName());
-    }
-    return "";
-}
-
-void Resiliator::emitHashLogic()
-{
-    HashOfps ofps;
-
-    // Create resiliator_hash.h
-    std::string filename = v3Global.opt.makeDir() + "/resiliator_hash.h";
-    ofps.h = new V3OutCFile(filename);
-
-    // Create and register resiliator_hash.cpp
-    filename = v3Global.opt.makeDir() + "/resiliator_hash.cpp";
-    ofps.cpp = new V3OutCFile(filename);
-
-    AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
-    cfilep->source(true);
-    cfilep->support(true);
-    v3Global.rootp()->addFilesp(cfilep);
-
-    // Create and register resiliator_hash_init.cpp
-    filename = v3Global.opt.makeDir() + "/resiliator_hash_init.cpp";
-    ofps.init = new V3OutCFile(filename);
-
-    cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
-    cfilep->source(true);
-    cfilep->support(true);
-    v3Global.rootp()->addFilesp(cfilep);
-
-    // Create and register resiliator_hash_arrays.cpp
-    filename = v3Global.opt.makeDir() + "/resiliator_hash_arrays.cpp";
-    ofps.arrs = new V3OutCFile(filename);
-
-    cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
-    cfilep->source(true);
-    cfilep->support(true);
-    v3Global.rootp()->addFilesp(cfilep);
-
-    // Create and register resiliator_hash_targetmap.cpp
-    filename = v3Global.opt.makeDir() + "/resiliator_hash_targetmap.cpp";
-    ofps.tmap = new V3OutCFile(filename);
-
-    cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
-    cfilep->source(true);
-    cfilep->support(true);
-    v3Global.rootp()->addFilesp(cfilep);
-
-    // Create resiliator_hash_keys.bin
-    const std::string filenameKeys = v3Global.opt.makeDir() + "/resiliator_hash_keys.bin";
-    std::ofstream ofpKeys = std::ofstream(filenameKeys, std::ios::binary);
-    ofps.keys = &ofpKeys;
-
-    ofps.h->putsHeader();
-    ofps.h->putsGuard();
-    ofps.cpp->putsHeader();
-    ofps.init->putsHeader();
-    ofps.arrs->putsHeader();
-    ofps.tmap->putsHeader();
-
-    ofps.h->puts("\nuint64_t hash_state(const " + EmitCUtil::topClassName() + "* top);\n\n");
-    ofps.h->puts("extern std::unordered_map<uint64_t*, uint64_t> g_ff_key_map;\n\n");
-    ofps.h->puts("void init_hash_keys();\n");
-    ofps.h->puts("void init_ff_key_map(const " + EmitCUtil::topClassName() + "* top);\n\n");
-    ofps.h->puts("struct HashBlock {\n");
-    ofps.h->puts("uint8_t *start;\n");
-    ofps.h->puts("size_t size;\n\n");
-    ofps.h->puts("HashBlock(uint8_t* s, size_t sz) : start(s), size(sz) {}\n");
-    ofps.h->puts("};\n\n");
-#if 0
-    ofps.h->puts("uint64_t XX3_64bits(const void *, size_t);\n\n");
-    ofps.h->puts("inline uint64_t hash_cont_mem(const std::vector<HashBlock>& blocks) {\n");
-    ofps.h->puts("uint64_t hash = 0;\n");
-    ofps.h->puts("for (const HashBlock& block : blocks) {\n");
-    ofps.h->puts("hash ^= XX3_64bits(block.start, block.size);\n");
-    ofps.h->puts("}\n");
-    ofps.h->puts("return hash;\n");
-    ofps.h->puts("}\n\n");
-#endif
-    ofps.h->puts("std::vector<HashBlock> register_hash_blocks(" + EmitCUtil::symClassName() + "* s);\n\n");
-
-    ofps.cpp->puts("#include \"resiliator_hash.h\"\n\n");
-    ofps.cpp->puts("uint64_t hash_state(const " + EmitCUtil::topClassName() + "* top) {\n");
-    ofps.cpp->puts("uint64_t hash = 0;\n");
-    ofps.cpp->puts(EmitCUtil::symClassName() + "* symsp = top->rootp->vlSymsp;\n");
-
-    ofps.init->puts("#include \"resiliator_hash.h\"\n");
-    ofps.init->puts("#include <fstream>\n");
-    ofps.init->puts("#include <stdexcept>\n\n");
-    ofps.init->puts("void init_hash_keys() {\n");
-    const string filenameKeysAbs = V3Os::filenameRealPath(filenameKeys);
-    ofps.init->puts("std::ifstream file = std::ifstream(\"" + filenameKeysAbs + "\", std::ios::binary);\n");
-    ofps.init->puts("if (!file.is_open()) {\n");
-    ofps.init->puts("throw std::runtime_error(\"Failed to open " + filenameKeysAbs + "\");\n");
-    ofps.init->puts("}\n\n");
-
-    ofps.arrs->puts("#include \"resiliator_hash.h\"\n\n");
-
-    ofps.tmap->puts("#include \"resiliator_hash.h\"\n\n");
-    ofps.tmap->puts("std::unordered_map<uint64_t*, uint64_t> g_ff_key_map;\n\n");
-    ofps.tmap->puts("void init_ff_key_map(const " + EmitCUtil::topClassName() + "* top) {\n");
-    ofps.tmap->puts(EmitCUtil::symClassName() + "* symsp = top->rootp->vlSymsp;\n");
-
-    // Each AstScope is an instance of a module
-    v3Global.rootp()->foreach([&](AstScope* scopep) {
-        AstNodeModule* modp = scopep->modp();
-        UASSERT_OBJ(modp, scopep, "AstScope node should have associated module");
-
-        modp->foreach([&](AstVar* varp) {
-            if (!varp->isNbaTarget())
-                return;
-
-            std::string varNameProtect =
-                "symsp->" + VIdProtect::protectIf(scopep->nameDotless(),
-                scopep->protect()) + "." + varp->nameProtect();
-
-            ofps.cpp->puts(
-                emitVarHashRecurse(
-                    varp, varNameProtect, varp->dtypep(), 0, "", {}, ofps)
-            );
-        });
-    });
-
-    ofps.h->putsEndGuard();
-
-    ofps.cpp->puts("return hash;\n");
-    ofps.cpp->puts("}\n");
-
-    ofps.init->puts("}\n");
-
-    ofps.tmap->puts("}\n");
-
-    delete ofps.h;
-    delete ofps.cpp;
-    delete ofps.init;
-    delete ofps.arrs;
-    delete ofps.tmap;
 }
 
 void Resiliator::emitFFRecurse(
@@ -797,15 +481,6 @@ class FlipFlop {
 
     void flip() {
       *addr = *addr ^ (1ULL << this->bit_index);
-    }
-
-    uint64_t unflip_for_hash_old(uint64_t hash) {
-      uint64_t unflipped_val = *addr ^ (1ULL << this->bit_index);
-      return hash + (unflipped_val - *addr) * g_ff_key_map[addr];
-    }
-
-    int get() {
-      return !!(*addr & (1ULL << this->bit_index));
     }
 };
 
@@ -1013,7 +688,7 @@ void Resiliator::emitNamesAndDiff()
                 return;
 
             std::string varNameProtected =
-                VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + 
+                VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) +
                 "." + varp->nameProtect();
 
             std::string varNamePretty;
@@ -1074,11 +749,15 @@ void Resiliator::markEvalFunctions()
     });
 }
 
-void Resiliator::emitContMemHashLogic(
+void Resiliator::emitHashLogic(
     std::unordered_map<AstNodeModule*, std::vector<AstVar*>> sortedVars)
 {
-    // Create and register resiliator_hash_cont.cpp
-    std::string filename = v3Global.opt.makeDir() + "/resiliator_hash_cont.cpp";
+    // Create resiliator_hash.h
+    std::string filename = v3Global.opt.makeDir() + "/resiliator_hash.h";
+    V3OutCFile* ofp_h = new V3OutCFile(filename);
+
+    // Create and register resiliator_hash.cpp
+    filename = v3Global.opt.makeDir() + "/resiliator_hash.cpp";
     V3OutCFile* ofp = new V3OutCFile(filename);
 
     AstCFile* cfilep = new AstCFile(v3Global.rootp()->fileline(), filename);
@@ -1086,21 +765,18 @@ void Resiliator::emitContMemHashLogic(
     cfilep->support(true);
     v3Global.rootp()->addFilesp(cfilep);
 
+    ofp_h->putsHeader();
+    ofp_h->putsGuard();
     ofp->putsHeader();
 
+    ofp_h->puts("\nstruct HashBlock {\n");
+    ofp_h->puts("uint8_t *start;\n");
+    ofp_h->puts("size_t size;\n\n");
+    ofp_h->puts("HashBlock(uint8_t* s, size_t sz) : start(s), size(sz) {}\n");
+    ofp_h->puts("};\n\n");
+    ofp_h->puts("std::vector<HashBlock> register_hash_blocks(" + EmitCUtil::symClassName() + "* s);\n");
+
     ofp->puts("\n#include \"resiliator_hash.h\"\n\n");
-#if 0
-    ofp->puts("uint64_t XX3_64bits(const void *, size_t);\n\n");
-
-    ofp->puts("inline uint64_t hash_cont_mem(const std::vector<HashBlock>& blocks) {\n");
-    ofp->puts("uint64_t hash = 0;\n");
-    ofp->puts("for (const HashBlock& block : blocks) {\n");
-    ofp->puts("hash ^= XX3_64bits(block.start, block.size);\n");
-    ofp->puts("}\n");
-    ofp->puts("return hash;\n");
-    ofp->puts("}\n\n");
-#endif
-
     ofp->puts("std::vector<HashBlock> register_hash_blocks(" +
               EmitCUtil::symClassName() + "* s) {\n");
     ofp->puts("std::vector<HashBlock> blocks{};\n");
@@ -1149,6 +825,9 @@ void Resiliator::emitContMemHashLogic(
     ofp->puts("return blocks;\n");
     ofp->puts("}\n");
 
+    ofp_h->putsEndGuard();
+
+    delete ofp_h;
     delete ofp;
 }
 
@@ -1156,5 +835,6 @@ void Resiliator::emitLogLogic()
 {
     emitLogLogicHeader();
     emitLogLogicSource();
+    const std::lock_guard<std::mutex> lock(emittedTargetsMutex);
     V3Stats::addStatSum("numEmittedTargets", emittedTargets.size());
 }

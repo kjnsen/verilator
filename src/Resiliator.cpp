@@ -3,7 +3,7 @@
 #include "Resiliator.h"
 #include "V3EmitCBase.h"
 
-std::atomic<int> Resiliator::maxEmittedTargets = 0;
+std::atomic<int> Resiliator::maxEmittedTargets{0};
 int Resiliator::numFlops = 0;
 std::unordered_set<std::string> emittedTargets;
 std::mutex emittedTargetsMutex;

@@ -3,7 +3,6 @@
 #ifndef VERILATOR_RESILIATOR_H_
 #define VERILATOR_RESILIATOR_H_
 
-#include "V3Ast.h"
 #include "V3File.h"
 
 namespace Resiliator {

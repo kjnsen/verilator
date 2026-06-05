@@ -18,6 +18,18 @@
 .. |badge8| image:: https://img.shields.io/github/actions/workflow/status/verilator/verilator/rtlmeter.yml?branch=master&event=schedule&label=benchmarks
     :target: https://verilator.github.io/verilator-rtlmeter-results
 
+---
+
+This fork was made for Resiliator
+==================================
+
+[Resiliator](https://github.com/kjnsen/resiliator) is an RTL-based simulation framework to evaluate the resilience of hardware-software combinations against fault injection attacks.
+
+To use this fork for Resiliator, checkout branch resiliator and use option `--resiliator <target_part_of_rtl>`, where the target part is specified as a prefix of the targeted flip-flop names, e.g., `sim_top.my_core.register_file` to target the register file. Internally, it just checks for each flip-flop whether its [prettyName()](https://github.com/verilator/verilator/blob/a64774726033811dc387c49899e504dba236a5e4/src/V3Ast.cpp#L192) starts with `target_part_of_rtl`.
+
+The branch is based on Verilator 5.041.
+
+---
 
 Welcome to Verilator
 ====================
